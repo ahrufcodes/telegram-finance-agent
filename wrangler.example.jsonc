@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json.schemastore.org/wrangler.json",
+  "name": "telegram-finance-agent",
+  "main": "src/index.ts",
+  "rules": [{ "type": "Data", "globs": ["**/*.ttf"], "fallthrough": true }],
+  "compatibility_date": "2026-08-18",
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "vars": {
+    "TELEGRAM_ALLOWED_USER_ID": "YOUR_TELEGRAM_USER_ID",
+    "GOOGLE_SHEET_ID": "YOUR_GOOGLE_SHEET_ID",
+    "DISPLAY_NAME": "",
+    "COHERE_CHAT_MODEL": "command-a-plus-05-2026",
+    "KNOWN_PEOPLE_JSON": "{}"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      "id": "YOUR_KV_NAMESPACE_ID"
+    }
+  ],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LEDGER",
+        "class_name": "ExpenseLedger"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1-expense-ledger",
+      "new_sqlite_classes": [
+        "ExpenseLedger"
+      ]
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "triggers": {
+    "crons": [
+      "0 19 * * *"
+    ]
+  },
+  "secrets": {
+    "required": [
+      "TELEGRAM_BOT_TOKEN",
+      "TELEGRAM_WEBHOOK_SECRET",
+      "COHERE_API_KEY",
+      "GOOGLE_SERVICE_ACCOUNT_JSON"
+    ]
+  }
+}

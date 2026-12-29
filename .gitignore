@@ -1,0 +1,26 @@
+# Dependencies & local tooling
+node_modules/
+.wrangler/
+.DS_Store
+
+# Personal / local Cloudflare config (copy from wrangler.example.jsonc)
+wrangler.jsonc
+!tests/worker/wrangler.jsonc
+
+# Secrets & credentials — never commit
+.dev.vars
+.dev.vars.*
+.secret-*.txt
+secrets.local.json
+*.pem
+*service-account*.json
+*Service*Account*.json
+.env
+.env.*
+!.env.example
+
+# Local npm registry overrides (optional; see README)
+.npmrc
+
+# Local private overrides (not for git)
+private/

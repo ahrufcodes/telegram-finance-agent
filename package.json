@@ -1,0 +1,32 @@
+{
+  "name": "telegram-finance-agent",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Telegram voice/text expense logger \u2192 Google Sheets (Cloudflare Worker)",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types --config wrangler.example.jsonc --strict-vars=false",
+    "style:sheet": "node scripts/apply-sheet-style.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tests/tsconfig.json",
+    "check": "npm run typecheck && npm test && npm run test:worker",
+    "test:worker": "vitest run --config vitest.worker.config.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.2",
+    "wrangler": "^4.124.0",
+    "vitest": "^4.1.11",
+    "@cloudflare/vitest-plugin": "^1.3.4",
+    "@types/node": "^22.19.0"
+  },
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  },
+  "dependencies": {
+    "@cf-wasm/resvg": "^0.5.1",
+    "@expo-google-fonts/inter": "^0.4.3"
+  }
+}

@@ -1,0 +1,35 @@
+import type { Conversation } from "./types";
+
+/** Durable Object storage; unlike KV, follow-up reads are strongly consistent. */
+export interface ConversationStorage {
+  get<T>(key: string): Promise<T | undefined>;
+  put<T>(key: string, value: T): Promise<void>;
+  list<T>(options: { prefix: string }): Promise<Map<string, T>>;
+  setAlarm(time: number): Promise<void>;
+  deleteAlarm(): Promise<void>;
+}
+const MAX_HISTORY = 20;
+const SESSION_MS = 24 * 60 * 60 * 1000;
+
+export async function getConversation(storage: ConversationStorage, key: string): Promise<Conversation> {
+  const value = await storage.get<Conversation>(`conversation:${key}`);
+  if (!value || Date.now() - value.updatedAt > SESSION_MS) {
+    return { history: [], updatedAt: Date.now() };
+  }
+  if (value.pending && value.pending.expiresAt < Date.now()) {
+    // Old clarification fragments must not become live drafts again through history.
+    return { history: [], lastQuery: value.lastQuery, updatedAt: Date.now() };
+  }
+  return value;
+}
+
+export async function saveTurn(
+  storage: ConversationStorage, key: string, conversation: Conversation, input: string, reply: string,
+): Promise<void> {
+  conversation.history = [...conversation.history,
+    { role: "user" as const, content: input.slice(0, 12000) },
+    { role: "assistant" as const, content: reply.slice(0, 4000) },
+  ].slice(-MAX_HISTORY);
+  conversation.updatedAt = Date.now();
+  await storage.put(`conversation:${key}`, conversation);
+}
