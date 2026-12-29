@@ -1,8 +1,10 @@
 # Telegram Finance Agent
 
+[**Try the interactive demo**](https://ahrufcodes.github.io/telegram-finance-agent/) · [Release notes](https://github.com/ahrufcodes/telegram-finance-agent/releases/tag/v1.0.0) · [MIT license](LICENSE)
+
 Send a message, voice note or receipt photo to your own Telegram bot. It records expenses in Google Sheets and answers follow-up questions using the rows you saved.
 
-[Set up your bot](#set-up-your-bot) · [Try it](#your-first-expense) · [Examples](#everyday-use) · [Commands](#commands) · [Troubleshooting](#troubleshooting)
+[Set up your bot](#set-up-your-bot) · [Log your first expense](#your-first-expense) · [Examples](#everyday-use) · [Commands](#commands) · [Troubleshooting](#troubleshooting)
 
 > **You** · Lunch was 35 SAR by card
 >
@@ -22,7 +24,15 @@ Send a message, voice note or receipt photo to your own Telegram bot. It records
 
 **One owner, one ledger.** Run the bot on Cloudflare Workers with your own spreadsheet. You enter purchases and balances yourself. The bot has no bank connection and cannot move money.
 
+## Why I built this
+
+I’ve used this bot for more than six months. I wanted to say “Lunch was 35 SAR” while I still remembered it and ask about the whole month later. I built the bot with OpenAI Codex and used Codex to prepare this public version so you can run your own.
+
 ## Set up your bot
+
+You can [try the sample chat](https://ahrufcodes.github.io/telegram-finance-agent/#demo) without accounts. Undo a lunch to see the total change, inspect the sample transactions, or snooze a reminder. The examples run in your browser using fictional data.
+
+For your own bot, follow steps 1–3, then choose the **Cloudflare button** or **Wrangler CLI** in step 4. Both paths finish by connecting Telegram in step 6.
 
 Install [Git](https://git-scm.com/downloads) and [Node.js 24](https://nodejs.org/en/download) with npm. Open a terminal on macOS or Linux, or PowerShell on Windows. After cloning, run all commands from the project folder.
 
@@ -46,7 +56,7 @@ For a new installation, run the [setup helper](docs/setup.mjs).
 node docs/setup.mjs init
 ```
 
-This creates `private/setup.env` and prints a unique `/start` message. Keep the terminal open. Open the file in a text editor. As you complete the next steps, put each value after its `=` sign, one per line. Leave `PAIRING_CODE` unchanged.
+This creates `private/setup.env` and prints a unique `/start` message. Keep the terminal open. Open the file in a text editor. As you complete the next steps, put each value after its `=` sign, one per line. Leave `PAIRING_CODE` unchanged. Only the CLI path needs `KV_NAMESPACE_ID`.
 
 > [!IMPORTANT]
 > Keep the setup file, Google key and generated configuration private. The project ignores `private/` and `wrangler.jsonc` in Git. Never upload your full working folder or paste these files into an issue.
@@ -75,7 +85,30 @@ Use a dedicated sheet. The first save sets up headers and formatting. It may ren
 
 Create a [Cohere API key](https://dashboard.cohere.com/api-keys) and paste it after `COHERE_API_KEY=`. Your account needs access to a chat model that supports [structured output](https://docs.cohere.com/docs/structured-outputs). See [model settings](#model-settings) for voice and image support.
 
-Sign in to [Cloudflare](https://dash.cloudflare.com/) and create a dedicated [Workers KV namespace](https://developers.cloudflare.com/kv/get-started/). Wrangler is included in the project.
+Sign in to [Cloudflare](https://dash.cloudflare.com/). Choose one path below.
+
+### 5A. Deploy with the Cloudflare button
+
+Use this path if you want Cloudflare to create the Worker, KV namespace and Durable Object for you. You’ll need a GitHub account. Keep `KV_NAMESPACE_ID` blank in `private/setup.env`. Save the file, then replace the quoted path with the Google key from step 3.
+
+```sh
+node docs/setup.mjs cloud "/path/to/your-google-key.json"
+```
+
+The helper checks the private Telegram pairing and creates `private/cloudflare.env`. It stores six values for the dashboard and the expected Worker name. If you already have a Worker called `telegram-finance-agent`, choose a new name by appending it to the command, for example `my-budget-bot`. Use the same name in Cloudflare.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ahrufcodes/telegram-finance-agent)
+
+1. Open the button, connect your GitHub account and choose a new repository for your copy. Choose a private copy where available. Check the Cloudflare account and Worker name.
+2. In the Worker **secrets** fields, paste the value after the first `=` on each of the six lines under `WORKER_NAME`. For `GOOGLE_SERVICE_ACCOUNT_JSON`, include the complete single-line JSON object, braces included. Keep all six out of Git and build logs.
+3. Choose a new KV namespace. Deploy, then copy the HTTPS `workers.dev` address from your dashboard. Opening it should return `telegram-finance-agent bot is up`.
+4. Continue to [step 6](#6-connect-telegram) from the same local folder. Telegram needs this final connection before the bot can reply.
+
+The [Cloudflare deployment flow](https://developers.cloudflare.com/workers/platform/deploy-buttons/) uses [wrangler.toml](wrangler.toml) and the secret names in [.env.example](.env.example). If a secret prompt is missing, add the value under **Workers & Pages → your Worker → Settings → Variables and Secrets** as a secret and redeploy. Never paste credentials into the repository template.
+
+### 5B. Deploy from your terminal
+
+With the CLI, create a dedicated [Workers KV namespace](https://developers.cloudflare.com/kv/get-started/). Wrangler is included in the project.
 
 ```sh
 npx wrangler login
@@ -85,7 +118,7 @@ npx wrangler kv namespace create telegram-finance-kv --no-update-config
 
 Confirm that `whoami` shows the intended account. Copy the namespace **ID** from the last command into `KV_NAMESPACE_ID=`. If the name is taken, choose a new namespace name. Each installation needs its own KV storage.
 
-### 5. Prepare and deploy
+**Prepare the CLI configuration**
 
 Save `private/setup.env`. All four entries should now have values.
 
@@ -111,7 +144,7 @@ On Windows, a path like `"C:\Users\you\Downloads\finance-key.json"` works. The h
 
 Review `name` in `wrangler.jsonc`. The default Worker name is `telegram-finance-agent`. Choose a different name if that Worker already exists in your account. Keep the file valid JSON and preserve the `LEDGER` binding, SQLite migration, font rule and AI binding.
 
-Run a dry run first. The second command deploys code and [uploads the four secrets](https://developers.cloudflare.com/workers/configuration/secrets/) to Cloudflare.
+Check the local bundle first. The second command deploys code and [uploads the four secrets](https://developers.cloudflare.com/workers/configuration/secrets/) to Cloudflare.
 
 ```sh
 npm run deploy -- --dry-run
@@ -129,7 +162,7 @@ node docs/setup.mjs connect https://telegram-finance-agent.your-subdomain.worker
 node docs/setup.mjs status
 ```
 
-The helper checks the Worker, registers [the Telegram webhook](https://core.telegram.org/bots/api#setwebhook) at `/telegram` and confirms the registered address. It enables messages and inline buttons, keeps pending updates and requests one connection to preserve message order. The status command prints the webhook host and pending update count.
+The helper reads `private/cloudflare.env` for the button or `private/worker-secrets.json` for the CLI. It checks the Worker, registers [the Telegram webhook](https://core.telegram.org/bots/api#setwebhook) at `/telegram` and confirms the registered address. It enables messages and inline buttons, keeps pending updates and requests one connection to preserve message order. The status command prints the webhook host and pending update count.
 
 The helper targets the default `workers.dev` deployment. If you use a custom domain, see [manual setup](#manual-setup).
 
@@ -219,7 +252,7 @@ Keep your bot in a private chat. The code checks the sender ID, but an authorize
 
 ## Troubleshooting
 
-Start with `node docs/setup.mjs status` if you used the helper. It reads the locally generated secrets file. A past delivery error can remain visible after recovery, so check its timestamp and send a fresh `/start`.
+Start with `node docs/setup.mjs status` if you used the helper. It reads the locally generated secrets file for the path you chose. A past delivery error can remain visible after recovery, so check its timestamp and send a fresh `/start`.
 
 | Symptom | What to check |
 | --- | --- |
@@ -264,7 +297,9 @@ Check [Cohere’s model catalog](https://docs.cohere.com/docs/models) against yo
 
 Keep the original Worker name, spreadsheet ID, KV namespace and Durable Object migration. Changing the sheet ID selects a different set of wallet, conversation and reminder records. Keep a secure backup of your configuration and secrets outside Git.
 
-For an unchanged installation, run these commands from the original clone.
+**Cloudflare button.** The connected repository is a separate copy. Review and merge upstream changes into that copy, keeping its provisioned bindings intact. Check the deployment in Cloudflare. Retain `private/cloudflare.env` securely for `status` and `connect`. To rotate a secret, update it on the Worker and in that local file. Run `connect` again if the webhook secret changes.
+
+**Wrangler CLI.** Confirm that the ignored `wrangler.jsonc` from your initial setup is still present. It takes precedence over the public `wrangler.toml` template. Run these commands from the original clone.
 
 ```sh
 git pull --ff-only
@@ -273,7 +308,7 @@ npm run check
 npm run deploy
 ```
 
-After initial setup, store `private/worker-secrets.json` securely. The `connect` and `status` commands read this file. You can remove `private/setup.env` once setup succeeds. Changing `private/setup.env` alone has no effect. To rotate credentials, update the secure source of your secrets and redeploy with `--secrets-file`. A changed webhook secret also requires running `connect` again. Revoke any exposed credentials at the provider.
+For this path, store `private/worker-secrets.json` securely. The `connect` and `status` commands read this file. You can remove `private/setup.env` once setup succeeds. Changing `private/setup.env` alone has no effect. To rotate credentials, update the secure source of your secrets and redeploy with `--secrets-file`. A changed webhook secret also requires running `connect` again. Revoke any exposed credentials at the provider.
 
 ## Development
 
@@ -293,8 +328,10 @@ npm run check
 | [Queries](src/queries.ts) and [briefings](src/briefing.ts) | Calculate totals, compare periods and build follow-up options |
 | [Sheets](src/sheets.ts), [finance](src/finance.ts) and [reminders](src/reminders.ts) | Store expenses, track money movements and schedule alerts |
 
+GitHub Actions runs the tests, both Worker bundle checks and an npm audit. Dependabot checks npm packages and GitHub Actions weekly. To preview the static site, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs` and visit `http://127.0.0.1:8000/`. Keep the demo free of personal data and live API calls.
+
 Contributions are welcome. Use fictional examples, add a regression test for behavior changes and run `npm run check` before opening a pull request.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The site uses [Inter under the SIL Open Font License](docs/fonts/OFL.txt).

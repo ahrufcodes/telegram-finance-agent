@@ -23,7 +23,7 @@ const SHEET_ID = process.env.GOOGLE_SHEET_ID;
 const SERVICE_ACCOUNT_PATH = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
 if (!SHEET_ID || !SERVICE_ACCOUNT_PATH) {
   console.error(
-    "Set GOOGLE_SHEET_ID and GOOGLE_SERVICE_ACCOUNT_JSON (see .env.example).",
+    "Set GOOGLE_SHEET_ID and GOOGLE_SERVICE_ACCOUNT_JSON (local key file path) in .env for this optional script.",
   );
   process.exit(1);
 }

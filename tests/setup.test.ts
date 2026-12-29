@@ -102,3 +102,29 @@ it("protects existing settings and refuses a different Worker or webhook", () =>
   expect(run("connect", "https://telegram-finance-agent.example.workers.dev").stderr).toContain("different webhook");
   expect(read("hook")).toBe("https://example.org/existing");
 });
+
+it("prepares six dashboard secrets without KV or a tracked owner ID, then connects the paired bot", () => {
+  write("private/setup.env", read("private/setup.env").replace(/KV_NAMESPACE_ID=.*/, "KV_NAMESPACE_ID="));
+  expect(run("prepare", "sample key.json").status).toBe(1);
+  expect(run("cloud", "sample key.json", "invalid/name").status).toBe(1);
+  expect(run("cloud", "sample key.json").status).toBe(0);
+  const lines = read("private/cloudflare.env").trim().split("\n");
+  expect(lines.shift()).toBe("WORKER_NAME=telegram-finance-agent");
+  const secrets = Object.fromEntries(lines.map(line => {
+    const i = line.indexOf("=");
+    return [line.slice(0, i), line.slice(i + 1)];
+  }));
+  const template = readFileSync(resolve(".env.example"), "utf8");
+  const keys = template.split("\n").filter(line => line.includes("=")).map(line => line.split("=")[0]);
+  expect(Object.keys(secrets).sort()).toEqual(keys.sort());
+  expect(keys).toHaveLength(6);
+  expect(secrets.TELEGRAM_ALLOWED_USER_ID).toBe("33");
+  expect(secrets.GOOGLE_SHEET_ID).toBe("sampleSheet");
+  expect(JSON.parse(secrets.GOOGLE_SERVICE_ACCOUNT_JSON)).toEqual(JSON.parse(read("sample key.json")));
+  expect(() => read("wrangler.jsonc")).toThrow();
+  expect(run("cloud", "sample key.json").status).toBe(1);
+  expect(run("connect", "https://different.example.workers.dev").status).toBe(1);
+  expect(run("connect", "https://telegram-finance-agent.example.workers.dev").status).toBe(0);
+  expect(JSON.parse(read("request")).secret_token).toBe(secrets.TELEGRAM_WEBHOOK_SECRET);
+  expect(run("status").status).toBe(0);
+});

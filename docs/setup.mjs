@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 
 const input = "private/setup.env";
+const dashboard = "private/cloudflare.env";
 const secrets = "private/worker-secrets.json";
 const config = "wrangler.jsonc";
 const example = "wrangler.example.jsonc";
@@ -52,18 +53,21 @@ KV_NAMESPACE_ID=
 # Keep this pairing code unchanged. Send only the /start message printed by init.
 PAIRING_CODE=${code}
 `);
-  console.log(`Fill in the first four lines of ${input}. Send this message privately to your bot:\n/start ${code}`);
+  console.log(`Fill in ${input}. Leave KV_NAMESPACE_ID blank for the Cloudflare button. Send this message privately to your bot:\n/start ${code}`);
 }
 
-async function prepare(keyPath) {
+async function prepare(keyPath, cloud, workerName) {
   check(keyPath, "Pass the path to the Google service account JSON file.");
-  check(!existsSync(config) && !existsSync(secrets), "Setup files already exist. Use connect or follow the update instructions.");
+  check(!existsSync(config) && !existsSync(secrets) && !existsSync(dashboard), "Setup files already exist. Use connect or follow the update instructions.");
   const env = parseEnv(read(input));
-  for (const key of ["TELEGRAM_BOT_TOKEN", "COHERE_API_KEY", "GOOGLE_SHEET_ID", "KV_NAMESPACE_ID", "PAIRING_CODE"]) {
+  for (const key of ["TELEGRAM_BOT_TOKEN", "COHERE_API_KEY", "GOOGLE_SHEET_ID", "PAIRING_CODE"]) {
     check(env[key], `Fill in ${key} in ${input}.`);
   }
   check(/^[\w-]+$/.test(env.GOOGLE_SHEET_ID), "Enter the spreadsheet ID without the URL.");
-  check(/^[a-f0-9]{32}$/i.test(env.KV_NAMESPACE_ID), "Check the KV namespace ID from Wrangler.");
+  if (cloud) {
+    check(/^[a-z0-9][a-z0-9-]{0,62}$/.test(workerName), "Use a Worker name with lowercase letters, numbers and hyphens.");
+    check(!/\s/.test(env.COHERE_API_KEY), "Check the Cohere API key.");
+  } else check(/^[a-f0-9]{32}$/i.test(env.KV_NAMESPACE_ID), "Check the KV namespace ID from Wrangler.");
   check(/^[a-f0-9]{24}$/.test(env.PAIRING_CODE), "Use the original pairing code from init.");
   const key = json(keyPath);
   check(key?.type === "service_account" && key.client_email && key.private_key, "Use a Google service account JSON key.");
@@ -74,25 +78,38 @@ async function prepare(keyPath) {
     m?.chat?.type === "private" && Number.isSafeInteger(m.from?.id) && m.chat.id === m.from.id &&
     m.text === `/start ${env.PAIRING_CODE}`).map(m => m.from.id));
   check(owners.size === 1, "Expected one sender. Send the exact /start message from init privately to this bot, then retry.");
-  const settings = json(example);
-  settings.vars.TELEGRAM_ALLOWED_USER_ID = String([...owners][0]);
-  settings.vars.GOOGLE_SHEET_ID = env.GOOGLE_SHEET_ID;
-  settings.kv_namespaces.find(binding => binding.binding === "KV").id = env.KV_NAMESPACE_ID;
-  create(config, JSON.stringify(settings, null, 2) + "\n");
-  create(secrets, JSON.stringify({
+  const owner = String([...owners][0]);
+  const credentials = {
     TELEGRAM_BOT_TOKEN: env.TELEGRAM_BOT_TOKEN,
     TELEGRAM_WEBHOOK_SECRET: randomBytes(32).toString("hex"),
     COHERE_API_KEY: env.COHERE_API_KEY,
     GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify(key),
-  }) + "\n");
+  };
+  if (cloud) {
+    // One raw value per line. Embedded newlines in the JSON key stay escaped.
+    const bindings = { ...credentials, TELEGRAM_ALLOWED_USER_ID: owner, GOOGLE_SHEET_ID: env.GOOGLE_SHEET_ID };
+    const values = Object.entries(bindings).map(([key, value]) => key + "=" + value);
+    create(dashboard, [`WORKER_NAME=${workerName}`, ...values, ""].join("\n"));
+    console.log(`Paired one Telegram owner. Use the six values below WORKER_NAME in ${dashboard} with the Deploy to Cloudflare button. Nothing has been deployed.`);
+    return;
+  }
+  const settings = json(example);
+  settings.vars.TELEGRAM_ALLOWED_USER_ID = owner;
+  settings.vars.GOOGLE_SHEET_ID = env.GOOGLE_SHEET_ID;
+  settings.kv_namespaces.find(binding => binding.binding === "KV").id = env.KV_NAMESPACE_ID;
+  create(config, JSON.stringify(settings, null, 2) + "\n");
+  create(secrets, JSON.stringify(credentials) + "\n");
   console.log(`Paired one Telegram owner. Created ${config} and ${secrets}. Nothing has been deployed.`);
 }
 
 async function webhook(command, origin) {
-  const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: secret } = json(secrets);
+  const cloud = existsSync(dashboard);
+  check(!cloud || !existsSync(secrets), "Found two installations. Use one clone per bot.");
+  const local = cloud ? parseEnv(read(dashboard)) : json(secrets);
+  const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: secret } = local;
   let info = await telegram(token, "getWebhookInfo");
   if (command === "connect") {
-    const name = json(config).name;
+    const name = cloud ? local.WORKER_NAME : json(config).name;
     check(/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev\/?$/.test(origin) &&
       new URL(origin).hostname.split(".")[0] === name, "Use your deployed Worker's https://…workers.dev base URL.");
     const url = new URL("/telegram", origin).href;
@@ -111,13 +128,14 @@ async function webhook(command, origin) {
   if (info.last_error_date) console.log(`Last delivery error: ${new Date(info.last_error_date * 1000).toISOString()}`);
 }
 
-const [command, argument] = process.argv.slice(2);
+const [command, argument, workerName] = process.argv.slice(2);
 try {
   check(existsSync(example), "Run this command from the repository root.");
   if (command === "init") init();
-  else if (command === "prepare") await prepare(argument);
+  else if (command === "prepare") await prepare(argument, false);
+  else if (command === "cloud") await prepare(argument, true, workerName ?? json(example).name);
   else if (command === "connect" || command === "status") await webhook(command, argument);
-  else throw new SetupError("Use init, prepare <key-file>, connect <worker-url> or status.");
+  else throw new SetupError("Use init, prepare <key-file>, cloud <key-file> [worker-name], connect <worker-url> or status.");
 } catch (error) {
   // Provider and parser exceptions may include credentials or private values.
   console.error(error instanceof SetupError ? error.message : "Setup failed. Check your network connection and local file permissions.");

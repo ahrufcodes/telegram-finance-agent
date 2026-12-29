@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fafaf5">
+  <meta name="description" content="Run your own Telegram finance agent. Log receipts, voice notes and purchases in Google Sheets. Try the sample chat with fictional data.">
+  <meta property="og:title" content="Telegram Finance Agent">
+  <meta property="og:description" content="Track spending in Telegram. Try a sample chat and set up your own open-source bot.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://ahrufcodes.github.io/telegram-finance-agent/share.png">
+  <meta property="og:image:alt" content="A sample Telegram chat showing a 640 SAR monthly report with category totals.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Telegram Finance Agent — Track spending in Telegram</title>
+  <link rel="icon" href="plane.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="demo.js" defer></script>
+</head>
+<body id="top">
+  <header class="wrap">
+    <a href="#top" class="brand"><img src="plane.svg" alt="" width="39" height="39">Finance Agent</a>
+    <nav aria-label="Main">
+      <a href="#setup">Setup</a>
+      <a href="#privacy">Privacy</a>
+      <a class="repo" href="https://github.com/ahrufcodes/telegram-finance-agent">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero wrap" aria-labelledby="headline">
+      <div class="story">
+        <a class="version" href="https://github.com/ahrufcodes/telegram-finance-agent/releases/tag/v1.0.0"><span></span> Open source · v1.0.0 <b>↗</b></a>
+        <h1 id="headline">Track spending<br>in <em>Telegram.<svg viewBox="0 0 350 21" fill="none" aria-hidden="true"><path d="M5 17 Q140 -2 344 9 Q245 5 146 14" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg></em></h1>
+        <p>Send a voice note, receipt photo, or text. Your bot saves expenses to Google Sheets and answers questions about your spending.</p>
+        <div class="actions"><a class="primary" href="#setup">Set up your bot <span aria-hidden="true">↓</span></a><a class="link" href="https://github.com/ahrufcodes/telegram-finance-agent#readme">Read the guide <span aria-hidden="true">↗</span></a></div>
+        <div class="note">166 currencies <i></i> No bank connection <i></i> MIT license</div>
+      </div>
+      <section class="preview" id="demo" aria-label="Try the bot with fictional data">
+        <div class="chat">
+          <div class="chat-head"><img src="plane.svg" width="42" height="42" alt=""><div>Finance Agent<small>Telegram bot</small></div>
+          <button id="reset" type="button" aria-label="Reset demo" title="Reset demo"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></svg>Reset</button></div>
+          <div class="conversation" id="messages" aria-live="polite" aria-atomic="true">
+            <noscript>Enable JavaScript to try the sample conversation. The guide works without it.</noscript>
+          </div>
+          <div class="prompts" role="group" aria-label="Choose a sample conversation">
+            <button data-scene="chart" aria-pressed="true">Monthly report</button>
+            <button data-scene="add" aria-pressed="false">Log lunch</button>
+            <button data-scene="rent" aria-pressed="false">Reminder</button>
+          </div>
+        </div>
+        <p class="caption">Choose an example · Fictional data stays in this browser</p>
+      </section>
+    </section>
+    <section class="band" id="setup">
+      <div class="wrap split">
+        <div><div class="eyebrow">Getting started</div><h2>Run your own bot.</h2>
+        <p>One Telegram account, one dedicated spreadsheet. You’ll need Node.js 24, Git, and accounts with Telegram, Google Cloud, Cloudflare, and Cohere. Provider fees may apply.</p>
+        <a class="primary" href="https://github.com/ahrufcodes/telegram-finance-agent#set-up-your-bot">Open the setup guide <span aria-hidden="true">↗</span></a></div>
+        <ol>
+          <li><strong>Pair a new Telegram bot</strong><p>Create a bot with BotFather. Send it the private pairing message from the setup helper.</p></li>
+          <li><strong>Connect Google Sheets</strong><p>Share a blank spreadsheet with your service account and prepare the six secret values locally.</p></li>
+          <li><strong>Deploy and connect</strong><p>Use the button once your secrets are ready. Finish with the guide’s <code>connect</code> command and send <code>/start</code> in Telegram.</p>
+          <a class="deploy" href="https://deploy.workers.cloudflare.com/?url=https://github.com/ahrufcodes/telegram-finance-agent"><svg viewBox="0 0 32 20" width="29" height="20" fill="currentColor" aria-hidden="true"><path d="M2 15a4 4 0 0 1 5-4 8 8 0 0 1 16-2l-2 6zM1 17h19l-1 2H1zm22-2 2-5a6 6 0 0 1 6 5zm-1 2h9v2H21z"/></svg>Deploy to Cloudflare <span aria-hidden="true">↗</span></a></li>
+        </ol>
+      </div>
+    </section>
+    <section class="wrap split" id="privacy">
+      <div><div class="eyebrow">Before you start</div><h2>Where does my<br>data go?</h2></div>
+      <div>
+        <details open><summary>Does this demo use my information?</summary><p>The preview uses fictional transactions. You can add a sample lunch, undo it, or snooze a reminder. Everything resets when you reload. The demo sends no financial data to a server.</p></details>
+        <details><summary>Who processes messages in my own bot?</summary><p>Telegram delivers messages to your Cloudflare Worker. Cohere processes requests and can receive recent expenses, photos and audio. Workers AI may transcribe voice notes. Use a private chat.</p></details>
+        <details><summary>What’s saved outside the spreadsheet?</summary><p>Expenses and original input go into Google Sheets. Cloudflare stores wallet entries, reminders, conversation state, caches and other records. The bot cannot transfer money. <a href="https://github.com/ahrufcodes/telegram-finance-agent#where-your-data-goes">Read the data flow</a>.</p></details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap"><div>Telegram Finance Agent · Built with OpenAI Codex</div><a href="https://github.com/ahrufcodes/telegram-finance-agent/blob/main/LICENSE">MIT license ↗</a></footer>
+</body>
+</html>
