@@ -1,146 +1,300 @@
 # Telegram Finance Agent
 
-A self-hosted Telegram bot for tracking expenses, wallets, budgets and reminders. Send a text, voice note or receipt, then ask follow-up questions about your spending. The bot runs on Cloudflare Workers and saves expenses to your own Google Sheet.
+Send a message, voice note or receipt photo to your own Telegram bot. It records expenses in Google Sheets and answers follow-up questions using the rows you saved.
 
-The names, transactions and travel dates in the examples and tests are illustrative. The default calendar uses Africa/Kigali time.
+[Set up your bot](#set-up-your-bot) · [Try it](#your-first-expense) · [Examples](#everyday-use) · [Commands](#commands) · [Troubleshooting](#troubleshooting)
 
-## Talk naturally
+> **You** · Lunch was 35 SAR by card
+>
+> **Bot** · Saved lunch — 35.00 SAR · Card.
+>
+> **You** · How much did I spend on food in April 2026? Show me in SAR.
+>
+> **Bot** · You've logged 320.00 SAR on food in April 2026.
+>
+> **You** · Show me a chart for all categories that month.
 
-- `bread 2000 and transport 500` — separate entries and categories
-- `Lunch was 35 Saudi riyals` or `Taxi 50 SAR and coffee 4 EUR`
-- `How much did I spend this week in SAR?`
-- `I sent mum 20k naira yesterday`
-- `How much did I spend on food this month?`
-- `And last month?` — continues the previous spending query
-- `Break that down` — groups the previous query by expense description
-- `Was that more than August?` — compares the same expenses across two periods
-- `Actually, just ChatGPT` or `In dollars?` — narrows or changes the previous query
-- `Show my taxi expenses last week`
-- `Change the last amount to 2000, not 7000`
-- `Change row 12's description to 2 eggs` — after listing the relevant rows
-- `Same again` — repeats the recent purchase
+<p align="center">
+  <img src="docs/spending-example.png" width="470" alt="Example chart for April 2026 showing 640 SAR in spending, split into food 50%, transport 25%, groceries 15% and subscriptions 10%." />
+  <br />
+  <sub>Sample report rendered by the bot using fictional expenses.</sub>
+</p>
 
-The bot keeps the last ten exchanges, its last verified result, displayed row order, and clarification drafts. You can react to an answer, change topics, and return to an unfinished expense. Ordinary purchases outside trips default to RWF. Transfers to a person need an explicit currency. It asks when a required detail or target row is unclear. A receipt caption can specify `total only` or override the purchase date.
+**One owner, one ledger.** Run the bot on Cloudflare Workers with your own spreadsheet. You enter purchases and balances yourself. The bot has no bank connection and cannot move money.
 
-Replies use a typing indicator and compact confirmations. For spending totals, the model may phrase a sentence using validated placeholders; code inserts every amount, count, subject and period. Empty results, comparisons and breakdowns use factual summaries. An invalid reply template falls back to a complete answer without repeating any ledger operation.
+## Set up your bot
 
-If Cohere repeatedly fails to generate a schema-constrained answer, the final bounded attempt uses JSON mode with the same schema validated locally. An invalid decision never reaches the ledger. Comparisons currently use the same filters for two date ranges; breakdown groups use saved descriptions so overlapping tags do not double-count expenses.
+Install [Git](https://git-scm.com/downloads) and [Node.js 24](https://nodejs.org/en/download) with npm. Open a terminal on macOS or Linux, or PowerShell on Windows. After cloning, run all commands from the project folder.
 
-## Spending check-ins
+You’ll need Telegram, Google Cloud, Cloudflare and a Cohere API key. Check provider usage limits and pricing before deploying. Read [where your data goes](#where-your-data-goes) before sending personal records.
 
-Ask `How much have I spent this month in SAR?` for the total through today, a category breakdown and a comparison when there are previous entries. Questions about a specific category keep that filter. A comparison describes changes in logged purchases. It cannot tell whether you recorded every purchase.
-
-- **See expenses**, **View chart** and **Compare** open the relevant report using its original dates, filters and currency. The bot rereads the sheet when you tap. It keeps links for up to 12 reports for 24 hours.
-- `Give me a quick check-in` or `/digest` includes today's logged spending, your daily budget if set, the next 24 hours of reminders and the week so far. Evening check-ins use the same budget and schedule.
-- Tap **In 1 hour** to snooze a reminder without moving its regular time. **Done** dismisses that occurrence. **Skip logging** dismisses a subscription notice without creating an expense. **Mark paid** records the charge on its original due date.
-
-## Trips, budgets and summaries
-
-- Say `I'm in Saudi Arabia until January 10` or use `/trip SAR 2027-01-10 Saudi Arabia` with your own end date. The command starts today. You can also give a start date in a message. `/trip` shows current and upcoming dates. `/trip off` ends travel mode early.
-- From the start through the last day, `taxi 25 cash` defaults to the trip currency. Explicit currencies take priority. Trip membership follows the purchase date, including backdated entries. Kigali calendar dates apply throughout.
-- Ask `How much did I spend on my Saudi trip?` or `Show my card payments on that trip`. Use a distinct name for each visit if you want separate totals. You can assign a trip when correcting a saved entry.
-- Say `Set my daily budget to 150 SAR` or use `/budget 150 SAR`. Check progress with `/budget`. Confirmations include alerts at 80% and 100% once each per day, including edits. The limit continues after a trip until you change it or use `/budget off`.
-- Name cash, card, MoMo or bank transfer when logging. Ask `Break down this month by payment method` or `Show payments by currency`. `Show everything I actually paid in SAR` filters by the original currency. `Show my total in SAR` converts spending across currencies.
-- `/month` shows this month's RWF totals by category. Use `/month 2026-12` for a past month. The first nightly check-in each month includes the previous month's summary. Each row counts once under its first recognized spending category, or Other.
-- Receipt photos get a fingerprint when saved. An identical image or matching set of dated line items triggers a warning. For a separate purchase with the same details, resend the photo with `save again` on its own caption line. Earlier rows without fingerprints are outside this check.
-
-Use `/start` for help, `/today` for today's totals, `/digest` for a check-in, `/undo` to remove the latest row and `/cancel` to discard a draft.
-
-## Wallets, income and shared bills
-
-| Send a message | Check the result |
-| --- | --- |
-| `I have 2,000 SAR cash and 500 USD in my bank` | `/wallets` shows current balances and an estimated USD total. Ask for a different reporting currency in chat. |
-| `I exchanged 100 USD from my bank for 374 SAR cash` | `/wallets` applies the two actual amounts. The confirmation shows the rate you got. |
-| `Received my salary of $3,000 in my bank` | `/income` shows totals by currency and the last ten entries. Ask for a specific period in chat. |
-| `I lent Casey 200 SAR cash` and `Casey paid me back 100 SAR cash` | `/debts` shows who owes whom, netted separately for each person and currency. Borrowing and repayments work in the opposite direction. |
-| `I want to save $10,000 for travel by June` and `I set aside $300 for travel` | `/goals` shows progress and the amount left. Savings are earmarked within your balances. |
-| `Dinner was 180 SAR split between three people` | Logs your 60 SAR share. When you cover the bill, say so and name the person or group. The wallet pays the full bill and the rest appears in `/debts`. |
-
-Set a current balance for each combination of cash, bank or MoMo and currency. Cards and transfers use the bank wallet. A new balance replaces that wallet's previous starting point. Only later entries dated on or after the balance date count toward it. Older sheet rows without an entry ID are excluded. An unspecified wallet or one without a starting balance is shown separately as a change and excluded from the combined total. The bot has no bank connection.
-
-Each expense confirmation offers **Edit**, **Undo** and **Today's spending**. The first two target the last item in a batch. Undo works only while that item is still the newest expense. For a split, give the full bill when editing the amount. Use `/undo_money` to reverse the most recent money message, including every entry in that message. `/undo` only removes an expense.
-
-## Reminders and reports
-
-- `Remind me to pay rent every 1st at 8 AM` schedules a reminder. Times use Kigali and default to 09:00. One-time, daily, weekly, monthly and yearly reminders are supported. Monthly dates adjust to the last day of short months and return to the original day when possible.
-- `Track Netflix $10 on my card every month on the 5th` sends a renewal notice. **Mark paid** logs the charge once against the due date. Only the most recent renewal can be confirmed. If you already logged the bill yourself, skip the button.
-- `/reminders` and `/subscriptions` show names and next dates. Say `Stop reminders for Netflix` to stop tracking. This leaves the subscription with the provider unchanged.
-- `/chart` generates a category chart inside the Worker and sends it to Telegram with text totals. `/insights` compares spending through today with the corresponding dates last month. Add `YYYY-MM` for an earlier month or ask for a filtered comparison in chat.
-
-Money entries, savings goals, schedules and conversation context are stored in the spreadsheet's Cloudflare Durable Object. Only expenses go to the Expenses sheet. Backing up the spreadsheet alone will omit the other records.
-
-## How totals work
-
-Queries filter saved rows by inclusive dates, category, recipient, and product/merchant. No period means all saved history. Totals are computed by code, not generated by the language model. Totals in RWF, NGN, and USD use the conversions saved with each row. For a total in another currency, matching payments use their original amounts and other payments use the daily USD exchange rate for the requested currency. Backdated new entries currently use the rate available when logged, not historical exchange rates. Corrections use the row's recorded rates when available. Changing to a currency without a saved rate uses a fresh set of daily rates.
-
-## Setup
-
-Requires Node.js 22.12+ (an active LTS release is recommended), a Cloudflare account, a Telegram bot, Cohere access to the configured models, and a Google service account with access to Sheets.
+### 1. Get the code
 
 ```sh
+git clone https://github.com/ahrufcodes/telegram-finance-agent.git
+cd telegram-finance-agent
+node --version
 npm ci
-cp wrangler.example.jsonc wrangler.jsonc
+npm run check
 ```
 
-Edit the ignored `wrangler.jsonc`:
+The tests use simulated services and need no accounts or keys. This is enough to explore the project locally.
 
-- `TELEGRAM_ALLOWED_USER_ID`: your numeric Telegram user ID. This deployment is for one owner and one ledger.
-- `GOOGLE_SHEET_ID`: your spreadsheet ID.
-- `kv_namespaces[0].id`: create with `npx wrangler kv namespace create KV`.
-- Optional `DISPLAY_NAME`: greeting name; empty uses a generic greeting.
-- Optional `KNOWN_PEOPLE_JSON`: JSON string mapping names to tags, for example `{"alex":["friend"]}`. Keep real names in your ignored local config or a Worker secret.
-- `COHERE_CHAT_MODEL`: a model available to your Cohere account that supports structured JSON responses.
-
-Keep the `LEDGER` Durable Object binding and `v1-expense-ledger` SQLite migration from the example. One object coordinates all messages for a spreadsheet. Do not remove or rename the migration after deployment. The example also enables Workers AI as a voice-transcription fallback and a nightly cron at 19:00 UTC (21:00 Kigali); Sundays include a weekly summary.
-
-Set secrets:
+For a new installation, run the [setup helper](docs/setup.mjs).
 
 ```sh
-npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
-npx wrangler secret put COHERE_API_KEY
-npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON
+node docs/setup.mjs init
 ```
 
-Use the complete service-account JSON for the last secret. Share the spreadsheet with that account as Editor and enable the Google Sheets API. Use a dedicated spreadsheet: the first expense initializes the Expenses tab and summary formatting. Columns O–R hold the original exchange rate, payment method, trip and receipt fingerprint. Reserve S–V for entry ID, split count, full bill and the person or group who owes the remainder.
+This creates `private/setup.env` and prints a unique `/start` message. Keep the terminal open. Open the file in a text editor. As you complete the next steps, put each value after its `=` sign, one per line. Leave `PAIRING_CODE` unchanged.
+
+> [!IMPORTANT]
+> Keep the setup file, Google key and generated configuration private. The project ignores `private/` and `wrangler.jsonc` in Git. Never upload your full working folder or paste these files into an issue.
+
+### 2. Create a Telegram bot and pair your account
+
+1. Open [@BotFather](https://t.me/BotFather) in Telegram. Send `/newbot` and follow the prompts to choose a name and username.
+2. In your text editor, paste the token from BotFather after `TELEGRAM_BOT_TOKEN=` in `private/setup.env`.
+3. Open a **private chat with your new bot**. Tap **Start**, then send the exact `/start` message printed in step 1, including its code. Send only that message, never the token.
+
+Silence is expected. The bot will reply after you connect the webhook. In step 5, the helper reads the matching private message through Telegram’s [getUpdates](https://core.telegram.org/bots/api#getupdates) method and sets the sender’s numeric ID as the sole owner.
+
+Use a fresh bot and send only setup messages until you finish. Telegram may deliver queued messages once the webhook is active.
+
+### 3. Connect a blank Google Sheet
+
+1. Create or select a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard) and [enable the Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com).
+2. Open [Service Accounts](https://console.cloud.google.com/iam-admin/serviceaccounts) in that project. Choose **Create service account**, give it a name and finish. You can leave the optional project role empty.
+3. Open the new service account. Under **Keys → Add key → Create new key**, select **JSON**. Save the downloaded file somewhere private **outside the repository**. You’ll use its file path in step 5. [Google’s key instructions](https://cloud.google.com/iam/docs/keys-create-delete) cover account restrictions.
+4. Create a [blank spreadsheet](https://sheets.new). Rename the first tab `Expenses`. Share the spreadsheet with the service account’s `client_email` as an **Editor**. Keep general access restricted.
+5. Copy the [spreadsheet ID](https://developers.google.com/workspace/sheets/api/guides/concepts) into `GOOGLE_SHEET_ID=`. In `https://docs.google.com/spreadsheets/d/ABC123/edit#gid=0`, the ID is `ABC123`.
+
+Use a dedicated sheet. The first save sets up headers and formatting. It may rename the first tab or replace an existing `Summary` layout.
+
+### 4. Add Cohere and Cloudflare
+
+Create a [Cohere API key](https://dashboard.cohere.com/api-keys) and paste it after `COHERE_API_KEY=`. Your account needs access to a chat model that supports [structured output](https://docs.cohere.com/docs/structured-outputs). See [model settings](#model-settings) for voice and image support.
+
+Sign in to [Cloudflare](https://dash.cloudflare.com/) and create a dedicated [Workers KV namespace](https://developers.cloudflare.com/kv/get-started/). Wrangler is included in the project.
 
 ```sh
+npx wrangler login
+npx wrangler whoami
+npx wrangler kv namespace create telegram-finance-kv --no-update-config
+```
+
+Confirm that `whoami` shows the intended account. Copy the namespace **ID** from the last command into `KV_NAMESPACE_ID=`. If the name is taken, choose a new namespace name. Each installation needs its own KV storage.
+
+### 5. Prepare and deploy
+
+Save `private/setup.env`. All four entries should now have values.
+
+| Field | Where it comes from |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | BotFather |
+| `COHERE_API_KEY` | Cohere dashboard |
+| `GOOGLE_SHEET_ID` | Spreadsheet URL between `/d/` and `/edit` |
+| `KV_NAMESPACE_ID` | The 32-character ID printed by Wrangler |
+
+Replace the quoted path below with the path to your downloaded Google JSON key. Keep the quotes if the path contains spaces.
+
+```sh
+node docs/setup.mjs prepare "/path/to/your-google-key.json"
+```
+
+On Windows, a path like `"C:\Users\you\Downloads\finance-key.json"` works. The helper checks the pairing message and creates two files. It stops if either file already exists.
+
+| Generated file | Contents |
+| --- | --- |
+| `wrangler.jsonc` | Owner ID, sheet ID, KV binding and settings from [the example](wrangler.example.jsonc) |
+| `private/worker-secrets.json` | Bot token, generated webhook secret, Cohere key and the service account JSON encoded as a string |
+
+Review `name` in `wrangler.jsonc`. The default Worker name is `telegram-finance-agent`. Choose a different name if that Worker already exists in your account. Keep the file valid JSON and preserve the `LEDGER` binding, SQLite migration, font rule and AI binding.
+
+Run a dry run first. The second command deploys code and [uploads the four secrets](https://developers.cloudflare.com/workers/configuration/secrets/) to Cloudflare.
+
+```sh
+npm run deploy -- --dry-run
+npm run deploy -- --secrets-file private/worker-secrets.json
+```
+
+If Cloudflare prompts you to choose a [workers.dev subdomain](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/), finish that step. Copy the HTTPS `workers.dev` URL printed by Wrangler. Open it in a browser. You should see `telegram-finance-agent bot is up`. This confirms that the Worker is reachable. Telegram still needs its address.
+
+### 6. Connect Telegram
+
+Replace the example URL with **your own Worker URL**. Pass the base URL without `/telegram`.
+
+```sh
+node docs/setup.mjs connect https://telegram-finance-agent.your-subdomain.workers.dev
+node docs/setup.mjs status
+```
+
+The helper checks the Worker, registers [the Telegram webhook](https://core.telegram.org/bots/api#setwebhook) at `/telegram` and confirms the registered address. It enables messages and inline buttons, keeps pending updates and requests one connection to preserve message order. The status command prints the webhook host and pending update count.
+
+The helper targets the default `workers.dev` deployment. If you use a custom domain, see [manual setup](#manual-setup).
+
+## Your first expense
+
+Use the same private chat you paired in step 2. Send each message separately.
+
+| Send | Check |
+| --- | --- |
+| `/start` | The bot returns help and registers its command menu. |
+| `Coffee 5 SAR cash` | A confirmation shows the amount and payment method. Look for a new row in `Expenses` with `SAR` and `5`. |
+| `How much did I spend today in SAR?` | A fresh ledger should show 5.00 SAR for one expense. |
+| `/chart` | Telegram receives a category chart and a text breakdown in RWF. |
+| `/undo` | Removes the test expense if it’s still the most recent one. |
+
+Check the confirmation before continuing. If the bot reports that a save may have succeeded, inspect the sheet before resending.
+
+## Everyday use
+
+| What you want | Try saying |
+| --- | --- |
+| Log several items | `Bread 2,000 RWF and a taxi 500 RWF` |
+| Correct a purchase | `Change the last taxi to 700 RWF` |
+| Review a trip | `I’m in Saudi Arabia until the end of next month` → `Taxi 25 cash` → `Show my Saudi trip` |
+| Set a daily limit | `Set my daily budget to 150 SAR` |
+| Record a balance | `I have 2,000 SAR cash and 500 USD in my bank` |
+| Record an exchange | `I exchanged 100 USD from my bank for 374 SAR cash` |
+| Track income | `Received my salary of 3,000 USD in my bank` |
+| Track a loan | `I lent Casey 200 SAR cash` → `Casey paid me back 100 SAR cash` |
+| Split a bill | `Dinner was 180 SAR split between three people` |
+| Save for a goal | `I want to save 2,000 USD for travel` → `I set aside 100 USD for travel` |
+| Schedule a reminder | `Remind me to pay rent on the 1st of every month at 8 AM` |
+| Track a renewal | `Track Netflix 10 USD on my card every month on the 5th` |
+| Stop a reminder | `Stop reminders for Netflix` |
+| Ask for a briefing | `Give me a quick check-in` |
+
+**Voice and receipts.** Record a voice note or upload a photo. Add `total only` as a receipt caption to save a single amount. If the bot flags a duplicate and it really is a separate purchase, resend the photo with `save again` on its own caption line.
+
+**Corrections.** Tap **Edit** or **Undo** on a saved expense. For a batch, these buttons target the last item. Undo works only while that item is the latest expense. Use `/cancel` to abandon a draft.
+
+**Reminders.** Tap **In 1 hour** to snooze without moving the regular schedule. **Done** dismisses one occurrence. **Mark paid** logs a renewal on its due date. If you logged it yourself, use **Skip logging**. Stopping a reminder leaves the actual subscription with its provider unchanged.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/start` or `/help` | Show examples and help |
+| `/today` · `/digest` | Show today’s spending or a check-in with the budget, next 24 hours and week so far |
+| `/month` · `/chart` · `/insights` | Show categories, a chart or period comparisons. Add `YYYY-MM` for a past month, such as `/chart 2026-04` |
+| `/trip` | Review trips. Start with `/trip SAR YYYY-MM-DD Saudi Arabia` using a future end date. End early with `/trip off` |
+| `/budget` | Check progress. Set with `/budget 150 SAR` or disable with `/budget off` |
+| `/wallets` · `/income` | Check balances or income by currency |
+| `/debts` · `/goals` | Check outstanding loans or savings progress |
+| `/subscriptions` · `/reminders` | List tracked renewals or scheduled reminders |
+| `/undo` | Remove the most recent expense |
+| `/undo_money` | Reverse the last wallet, income, loan or savings message, including all entries in it |
+| `/cancel` | Discard an unfinished request |
+
+## How the totals work
+
+<details>
+<summary>Currency defaults, conversions, balances, split bills and timing</summary>
+
+- **Currency.** The bot recognizes [166 currency codes](src/currency.ts). A purchase with no stated currency defaults to RWF outside a trip. An active trip supplies its own default. An explicit currency always wins. Include the currency for transfers to people.
+- **Rates.** The sheet keeps the original amount plus RWF, NGN and USD equivalents. Backdated purchases use rates available when logged. Reports in other currencies use the original amount where possible and convert other entries using the daily quote. [Rates by ExchangeRate-API](https://www.exchangerate-api.com/).
+- **Filters.** “Show what I paid in SAR” filters by payment currency. “Show my total in SAR” converts the matching spending. Each row counts once in category totals, even with multiple tags.
+- **Wallets.** Set an opening balance per currency and wallet. Cards and transfers use the bank wallet. Unassigned changes and wallets without starting balances appear separately. A new balance resets that wallet’s starting point. Income, exchanges, loans and savings contributions stay out of expense totals.
+- **Splits.** A 180 SAR dinner shared by three records your 60 SAR share. If you covered the full bill, say so and name the person or group. The wallet reflects the full payment and `/debts` shows the remainder.
+- **Timing.** Dates and reminders use Africa/Kigali (UTC+2). Reminders default to 09:00. The example cron runs at 19:00 UTC, with a Sunday recap and the previous month’s summary on the first day of the month. Daily budget alerts trigger at 80% and 100%. A budget continues after a trip.
+
+</details>
+
+## Where your data goes
+
+| Service | What it handles |
+| --- | --- |
+| Telegram | Messages, uploaded files, button presses and reports in your bot chat |
+| Cloudflare Worker | Webhook checks, message processing, calculations and chart rendering |
+| Google Sheets | Expense rows, amounts, dates, tags, payment details, original input and receipt fingerprints. Input can include receipt extraction text or a voice transcript |
+| Cloudflare Durable Object | Wallet movements, loans, goals, schedules, preferences, conversation context and update records. The spreadsheet ID selects the ledger |
+| Cloudflare KV | Cached Google access token, exchange rates, setup flags and digest delivery markers |
+| Cohere and Workers AI | Cohere receives messages with relevant conversation history, recent expenses and configured name hints. It can also receive receipt images and audio. Workers AI can receive audio if transcription falls back |
+
+A spreadsheet export covers expenses only. It omits reminders, balances and other Durable Object records. Conversation context expires after 24 hours and unfinished requests expire after 30 minutes. These limits control what the bot recalls, not deletion from Telegram or the sheet.
+
+Keep your bot in a private chat. The code checks the sender ID, but an authorized message sent in a group can produce a reply visible to the group. Review [SECURITY.md](SECURITY.md) before sharing logs, screenshots or bug reports.
+
+## Troubleshooting
+
+Start with `node docs/setup.mjs status` if you used the helper. It reads the locally generated secrets file. A past delivery error can remain visible after recovery, so check its timestamp and send a fresh `/start`.
+
+| Symptom | What to check |
+| --- | --- |
+| `npm ci` shows an engine warning | Run `node --version`. Use Node 24 as specified in [`.nvmrc`](.nvmrc), then rerun `npm ci`. |
+| `Expected one sender` | Send `/start` followed by a space and the exact `PAIRING_CODE` from `private/setup.env` to the new bot privately. Retry `prepare`. |
+| Telegram already has a webhook | Use a fresh bot for setup. [Telegram disables polling while a webhook is active](https://core.telegram.org/bots/api#getupdates). The helper leaves existing deployments alone. |
+| Worker loads but the bot stays silent | Check `status`, the Worker URL and the owner ID in `wrangler.jsonc`. Send `/start` from the same Telegram account. Check `npx wrangler tail` locally during a new request. |
+| Telegram reports HTTP 403 | The deployed webhook secret must match the secret registered with Telegram. Redeploy with the same secrets file and rerun `connect`. |
+| `/start` works but expense logging fails | Verify Sheets API access, spreadsheet ID, service-account Editor access and Cohere model access. Review the sheet before retrying an interrupted write. |
+| Buttons don’t respond | Use the owner’s private chat. Check that the webhook accepts `callback_query`. Refresh an old report before using its buttons. |
+| Voice or photos fail but text works | Check the models below. Try a short audio clip or a clear photo with one receipt. |
+| `Setup files already exist` | If you already prepared this bot, keep the generated files and continue with deployment or `connect`. For a different bot, use a separate clone, Worker and KV namespace. |
+| The total looks unexpected | Check the trip dates, payment currency, daily exchange rate and filters. Use **See expenses** to inspect the underlying entries. |
+
+## Configuration and maintenance
+
+### Model settings
+
+| Task | Default model | Where to change it |
+| --- | --- | --- |
+| Chat and expense interpretation | `command-a-plus-05-2026` | `vars.COHERE_CHAT_MODEL` in `wrangler.jsonc` |
+| Receipt images | `command-a-vision-07-2025` | [src/vision.ts](src/vision.ts) |
+| Voice | `cohere-transcribe-03-2026` with a Workers AI Whisper fallback | [src/transcribe.ts](src/transcribe.ts) |
+
+Check [Cohere’s model catalog](https://docs.cohere.com/docs/models) against your account. You can also set `vars.DISPLAY_NAME` for the evening greeting and `vars.KNOWN_PEOPLE_JSON` for optional name and tag hints. Keep all personal values in the ignored config.
+
+### Manual setup
+
+<details>
+<summary>Configure a Worker without the helper, or use a custom domain</summary>
+
+1. Copy [wrangler.example.jsonc](wrangler.example.jsonc) to `wrangler.jsonc`. Use a new KV namespace and a dedicated sheet as described above.
+2. Set `vars.TELEGRAM_ALLOWED_USER_ID` to your numeric Telegram **user ID as a string**. On an unused bot, read `message.from.id` from your own private update using [getUpdates](https://core.telegram.org/bots/api#getupdates) before registering a webhook. Verify the sender. A bot username or bot ID will not work.
+3. Set `vars.GOOGLE_SHEET_ID` and `kv_namespaces[0].id`. Keep the binding names, migration, AI binding and asset rule.
+4. Supply all four [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) using Wrangler. `GOOGLE_SERVICE_ACCOUNT_JSON` must contain the complete JSON key as a string. The optional styling script in [scripts/](scripts/) uses a local file path instead.
+5. Deploy with `npm run deploy -- --secrets-file PATH_TO_SECRETS_JSON`. Register [setWebhook](https://core.telegram.org/bots/api#setwebhook) with your public HTTPS URL ending in `/telegram`, `secret_token` equal to `TELEGRAM_WEBHOOK_SECRET`, `max_connections` set to `1` and `allowed_updates` set to `["message","callback_query"]`. Use a randomly generated secret that meets Telegram’s token rules.
+6. Confirm the registered URL using [getWebhookInfo](https://core.telegram.org/bots/api#getwebhookinfo), then follow [Your first expense](#your-first-expense).
+
+</details>
+
+### Updating a running bot
+
+Keep the original Worker name, spreadsheet ID, KV namespace and Durable Object migration. Changing the sheet ID selects a different set of wallet, conversation and reminder records. Keep a secure backup of your configuration and secrets outside Git.
+
+For an unchanged installation, run these commands from the original clone.
+
+```sh
+git pull --ff-only
+npm ci
 npm run check
 npm run deploy
 ```
 
-Configure Telegram's webhook to `https://<your-worker>.workers.dev/telegram`, with `secret_token` matching `TELEGRAM_WEBHOOK_SECRET`. Set Telegram's `max_connections` to 1 so conversational messages arrive in order. The Worker serializes overlapping deliveries and prevents lost writes, but cannot reconstruct messages that Telegram delivers out of order. The webhook must receive `message` and `callback_query` updates. On the next owner message the Worker refreshes the menu and enables callbacks for a matching message-only webhook. Voice and receipt content is sent to the configured AI providers for interpretation.
+After initial setup, store `private/worker-secrets.json` securely. The `connect` and `status` commands read this file. You can remove `private/setup.env` once setup succeeds. Changing `private/setup.env` alone has no effect. To rotate credentials, update the secure source of your secrets and redeploy with `--secrets-file`. A changed webhook secret also requires running `connect` again. Revoke any exposed credentials at the provider.
 
-## Development and verification
+## Development
 
 ```sh
-npm run types          # generate public types from the example, without personal values
 npm run typecheck
-npm test               # unit and conversation regressions; fake external services
-npm run test:worker    # actual Workers runtime, SQLite Durable Object and webhook tests
-npm run dev
+npm test
+npm run test:worker
+npm run check
 ```
 
-Tests never call a live Telegram bot, Cohere account, or Google Sheet. Live model quality and deployed integration must be checked separately with a test bot/sheet before production rollout. Model decisions are validated, but interpretation is probabilistic; review confirmations.
+`npm run check` runs all three checks above it. The Worker tests exercise webhook routing, Durable Object storage and alarms with simulated external services. Use a separate test bot and spreadsheet for live integration checks. Use `npm run types` to regenerate public Worker types from the example configuration.
 
-- `src/parse.ts`: intent schema, bounded conversation context, validation.
-- `src/bot.ts`: action execution and confirmations.
-- `src/queries.ts`: deterministic filtering and totals.
-- `src/session.ts`: pending drafts and recent conversation history.
-- `src/ledger.ts`, `src/update-processor.ts`: durable update receipts and serialization.
-- `src/sheets.ts`: ledger persistence and presentation.
+| Start here | Purpose |
+| --- | --- |
+| [Webhook](src/index.ts) and [ledger](src/ledger.ts) | Authenticate, serialize and deduplicate Telegram updates |
+| [Parser](src/parse.ts) and [bot](src/bot.ts) | Interpret requests, clarify missing details and apply actions |
+| [Queries](src/queries.ts) and [briefings](src/briefing.ts) | Calculate totals, compare periods and build follow-up options |
+| [Sheets](src/sheets.ts), [finance](src/finance.ts) and [reminders](src/reminders.ts) | Store expenses, track money movements and schedule alerts |
 
-Conversation context expires after 24 hours; unfinished drafts expire after 30 minutes. Update receipts persist to prevent repeated writes. An interrupted attempt is not automatically replayed when its sheet outcome is uncertain. The bot asks you to inspect saved entries before resending. This avoids claiming exactly-once delivery across separate services. Append/delete requests are not automatically retried; read requests and fixed-range updates can retry transient failures.
-
-Upgrading the old bot does not rewrite historical rows, repair existing category mistakes, or import old unfinished KV sessions. Saved people hints in KV remain available. Explicit new relationship hints are remembered in durable storage. Existing private source-based people hints should be moved to `KNOWN_PEOPLE_JSON`; avoid maintaining an assume-unchanged tracked file containing personal information.
-
-## Privacy and contributions
-
-Use your own Telegram bot, Cloudflare account and Google Sheet. Keep personal configuration, service-account files, ledger exports and receipts outside Git. This project includes example settings and mock test data.
-
-Telegram delivers your messages to the Worker. The bot sends the message and relevant context, including recent expenses and conversation history, to the configured AI provider for interpretation. Review [the security notes](./SECURITY.md) before connecting a personal ledger or contributing a change.
+Contributions are welcome. Use fictional examples, add a regression test for behavior changes and run `npm run check` before opening a pull request.
 
 ## License
 
-[MIT](./LICENSE)
+[MIT](LICENSE)
