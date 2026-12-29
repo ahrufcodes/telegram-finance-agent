@@ -16,7 +16,7 @@
     "test:worker": "vitest run --config vitest.worker.config.ts"
   },
   "devDependencies": {
-    "typescript": "^5.9.2",
+    "typescript": "^7.1.2",
     "wrangler": "^4.172.1",
     "vitest": "^4.1.12",
     "@cloudflare/vitest-plugin": "^1.11.1",
