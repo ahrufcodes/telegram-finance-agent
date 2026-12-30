@@ -56,6 +56,7 @@ export const readExpenseFromImage = async (
     "Never invent a merchant, price, date, currency, or completed payment.",
     "Include any visible payment method (cash, card, mobile money or bank transfer), without card or account numbers.",
     "Include each field below once, on its own plain line, even for total only. Copy visible evidence in its original script.",
+    "RECEIPT_SECTION: PARTIAL if a list of purchases visibly continues above or below the cropped photo. Otherwise COMPLETE. Missing store information alone does not imply a cut-off item list.",
     "MERCHANT_NAME: the visible store or merchant name, otherwise UNKNOWN.",
     "INVOICE_NUMBER: only a clearly labelled unique invoice or receipt number, otherwise UNKNOWN. Omit tax IDs, barcodes, card, bank and authorization numbers. Never repeat the invoice number elsewhere.",
     "PAID_TOTAL: only the final amount actually charged after taxes, fees and discounts in the payment currency. Use digits and a decimal point, no thousands separator. Never use cash tendered, change, amount due, a suggested tip, subtotal, or a converted reference amount. Use UNKNOWN if ambiguous.",

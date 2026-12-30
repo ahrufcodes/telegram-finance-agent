@@ -1,4 +1,6 @@
+import { standaloneCode } from "./receipt-currency";
 import { matchKey, openMatches, type MatchCard } from "./receipt-matches";
+import { choiceKey, currencyChoice } from "./photo-choices";
 import { routePhotoReply } from "./photo-replies";
 import { formatMoney } from "./format";
 import { getConversation, saveTurn } from "./session";
@@ -184,7 +186,7 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
 }
 
 export async function queueDraftReply(env: Env, store: DurableObjectStorage, id: number, message: Message) {
-  if (!message.text && !/^(?:drop|review|approve)-photo:/.test(message.action ?? "")) return false;
+  if (!message.text && !/^(?:(?:drop|review|approve)-photo|photo-choice):/.test(message.action ?? "")) return false;
   const open = await openDrafts(store);
   if (message.action?.startsWith("drop-photo:") || /^\/pending(?:@\w+)?\s*$/i.test(message.text?.trim() ?? "")) {
     await manageDrafts(env, store, message, open);
@@ -194,9 +196,10 @@ export async function queueDraftReply(env: Env, store: DurableObjectStorage, id:
   const review = message.action?.match(/^review-photo:(\d+)$/)?.[1];
   const selected = approval ? open.find(d => d.pending.approval === approval)
     : review ? open.find(d => d.messageId === Number(review)) : undefined;
-  if (!message.text && !selected) return false;
+  if (!message.text && !selected && !message.action?.startsWith("photo-choice:")) return false;
   if (/^\/cancel(?:@\w+)?(?:\s|$)/i.test(message.text?.trim() ?? "")) {
     // This runs on the same serialized lane as writes. Finished rows remain intact.
+    await store.delete(choiceKey);
     const batches = await store.list<Batch>({ prefix });
     const matches = await openMatches(store);
     const keys = [...matches.map(d => matchKey(d.card.id)), ...batches.keys(), ...open.map((d) => draftKey(d.messageId))];
@@ -223,24 +226,42 @@ export async function queueDraftReply(env: Env, store: DurableObjectStorage, id:
     await sendMessage(env.TELEGRAM_BOT_TOKEN, message.chat.id, text);
     return true;
   }
+  const resolved = !selected && (open.length || message.action?.startsWith("photo-choice:"))
+    ? await currencyChoice(env,store,message,open) : undefined;
+  if (resolved === true) return true;
+  if (!open.length && /^\/combine(?:@\w+)?(?:\s|$)/i.test(message.text?.trim() ?? "")) {
+    await sendMessage(env.TELEGRAM_BOT_TOKEN,message.chat.id,"I need two open photos. Send both parts in one album, then use /combine with the currency code.");
+    return true;
+  }
   if (!open.length) return false;
   const recheck = message.text?.trim().match(/^\/recheck(?:@\w+)?(?:\s+#?(\d+))?$/i);
   const target = recheck?.[1] ? open.find(d => d.number === Number(recheck[1])) : open.length === 1 ? open[0] : undefined;
   const answers = selected ? [{ number: selected.number, quote: "/recheck", approval }]
     : recheck ? (target ? [{ number: target.number, quote: "/recheck" }] : [])
-    : await routePhotoReply(env, message, open).catch(() => {
+    : resolved ?? await routePhotoReply(env, message, open).catch(() => {
     // Leave every draft intact when the router cannot establish a safe match.
     console.warn("Could not match the reply to a receipt draft");
     return [];
   });
   if (!answers) return false;
   if (!answers.length) {
-    const list = open.map((d) => "#" + d.number + " " + d.label).join(", ");
+    const list = open.map((d) => "#" + d.number + (d.label ? " " + d.label : "")).join(", ");
     await sendMessage(
       env.TELEGRAM_BOT_TOKEN,
       message.chat.id,
-      "Which photo do you mean? " + list + ". Reply to the photo or include its number with your answer.",
+      "Which photo do you mean? " + list + ". Include the photo number and your answer, or say all and the currency code.",
     );
+    return true;
+  }
+  // A model-routed shared code must get exactly the same overlap protection
+  // as the short-answer path, including for replies in other languages.
+  if (!resolved && answers.length === open.length && answers.length === 2 && answers.every(a=>a.quote===answers[0]?.quote) &&
+      standaloneCode(answers[0]!.quote) && open.every(d=>!d.pending.approval)) {
+    const checked = await currencyChoice(env,store,{...message,text:"both "+answers[0]!.quote},open);
+    if (checked === true) return true;
+  }
+  if (!approval && answers.some(answer => open.find(d=>d.number===answer.number)?.pending.secondPhoto)) {
+    await manageDrafts(env,store,message,open);
     return true;
   }
   const photos = answers.map((answer) => {
@@ -300,7 +321,9 @@ export function batchSummary(results: PhotoResult[]) {
   }
   if (questions.size) {
     lines.push("", "Still open", ...[...questions].map(([q, refs]) => refs.join(", ") + " — " + q));
-    lines.push("Reply to a photo or answer by number. You can answer several at once.");
+    lines.push("Reply to a photo or answer by number. For one currency, send “all” and its code.");
+    if (results.filter(r => r.status === "pending" && !r.approval).length === 2)
+      lines.push("Two parts of one receipt? Send /combine and the currency code for a preview.");
   }
   const alert = saved.filter((r) => r.alert).at(-1)?.alert;
   if (alert) lines.push(alert.trim());

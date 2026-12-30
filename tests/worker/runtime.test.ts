@@ -772,7 +772,6 @@ it("routes a spoken answer across the intended drafts and keeps the already-vali
   await queuePhoto(11301, "breakfast");
   await queuePhoto(11302, "bus");
   await drainPhotos();
-  decisions.push({intent:"answer",answers:[{number:1,quote:"SAR"},{number:2,quote:"SAR"}]});
   const update = request(11303);
   const body = await update.json<{message:Record<string,unknown>}>();
   delete body.message.text;
@@ -784,8 +783,8 @@ it("routes a spoken answer across the intended drafts and keeps the already-vali
   expect(delivered).toHaveLength(2);
   expect(delivered[1]).toContain("19.00 SAR");
   const modelCalls = vi.mocked(fetch).mock.calls.filter(([url])=>String(url).includes("api.cohere.com/v2/chat"));
-  // Two image reads, two decisions and one routing call. No re-pricing the existing drafts.
-  expect(modelCalls).toHaveLength(5);
+  // Two image reads and two decisions. No extra model call for explicit scope or currency.
+  expect(modelCalls).toHaveLength(4);
 });
 
 it("refuses to undo a non-expense below the last valid row", async () => {
@@ -1092,6 +1091,148 @@ describe("receipt match choices", () => {
     expect(await tap(13705,choice("choose"))).toContain("Saved #2");
     await tap(13706,choice("same"));
     expect(await chat(13707,"/pending")).toContain("All caught up");
+    expect(appends).toBe(2);
+  });
+});
+
+describe("shared answers and multi-photo bills",()=>{
+  const pair=async()=>{
+    visionText=unknownShop;
+    decisions.push(incomplete("Ticket",17),incomplete("Breakfast",8));
+    await queuePhoto(14001,"ticket");
+    await queuePhoto(14002,"meal");
+    await drainPhotos();
+  };
+  const sections=async (paid=25)=>{
+    visionResults=[
+      "RECEIPT_SECTION: PARTIAL\nRECEIPT_CURRENCY: UNCLEAR\nPaper 12\nPens 5",
+      "RECEIPT_SECTION: PARTIAL\nRECEIPT_CURRENCY: UNCLEAR\nPens 5\nInk 8\nPAID_TOTAL: "+paid
+    ];
+    decisions.push(decision({items:[item("Paper",12),item("Pens",5)]}), decision({items:[item("Pens",5),item("Ink",8)]}));
+    await queuePhoto(14101,"part-a","","long");
+    await queuePhoto(14102,"part-b","","long");
+    await drainPhotos();
+    expect(appends).toBe(0);
+  };
+  const whole=()=>decision({items:[item("Paper",12),item("Pens",5),item("Ink",8)]});
+
+  it.each(["All of it are in CAD","both are in CAD","CAD for all","ALL CAD"])("uses one shared currency for separate drafts: %s",async text=>{
+    await pair();
+    await chat(14003,text);
+    await drainPhotos();
+    expect(saved.slice(1).map(r=>r.slice(4,6))).toEqual([["CAD",17],["CAD",8]]);
+    expect(visionCalls).toBe(2);
+    expect(delivered).toHaveLength(2);
+  });
+  it.each(["BOTH","1","#2"])("remembers a currency when the next message is %s",async scope=>{
+    await pair();
+    expect(await chat(14003,"JPY")).toContain("Which photo");
+    const all=buttons.find(b=>b.endsWith(":all"))!;
+    expect(all).toBeTruthy();
+    expect(appends).toBe(0);
+    await chat(14004,scope);
+    await drainPhotos();
+    expect(saved.slice(1).map(r=>r[5])).toEqual(scope==="1"?[17]:scope==="#2"?[8]:[17,8]);
+    expect(saved[1]![4]).toBe("JPY");
+    expect(await tap(14005,all)).toContain("out of date");
+  });
+  it("understands a selection before a currency without interpreting ALL as money",async()=>{
+    await pair();
+    expect(await chat(14006,"ALL")).toContain("Which currency");
+    expect(appends).toBe(0);
+    await chat(14007,"SAR");
+    await drainPhotos();
+    expect(saved.slice(1).map(r=>r[4])).toEqual(["SAR","SAR"]);
+  });
+  it("does not apply an old choice to different pending photos",async()=>{
+    await pair();
+    await chat(14003,"JPY");
+    const old=buttons[0]!;
+    await chat(14004,"/cancel");
+    visionText=unknownShop;
+    decisions.push(incomplete("Taxi",8),incomplete("Drinks",2));
+    await queuePhoto(14005,"taxi");
+    await queuePhoto(14006,"drinks");
+    await drainPhotos();
+    expect(await tap(14007,old)).toContain("out of date");
+    expect(appends).toBe(0);
+  });
+  it("reviews overlapping parts once, checks the paid total and protects both files against repeats",async()=>{
+    await sections();
+    expect(await chat(14103,"all of them in SAR")).toContain("overlap");
+    const join=buttons.find(b=>b.endsWith(":join"))!;
+    expect(join).toBeTruthy();
+    decisions.push(whole());
+    expect(await tap(14104,join)).toContain("One receipt · 25.00 SAR");
+    expect(photoPrompts.at(-1)![0]!.content).toContain("Match overlapping rows");
+    expect(photoPrompts.at(-1)![1]!.content).toMatch(/Paper 12[\s\S]*Ink 8/);
+    expect(appends).toBe(0);
+    const save=buttons[0]!;
+    await tap(14105,save);
+    await drainPhotos();
+    expect(saved.slice(1).map(r=>r.slice(4,6))).toEqual([["SAR",12],["SAR",5],["SAR",8]]);
+    expect(new Set(saved.slice(1).map(r=>r[17])).size).toBe(1);
+    await sendPhoto(14107,"part-a");
+    await sendPhoto(14108,"part-b");
+    await tap(14109,save);
+    await drainPhotos();
+    expect(appends).toBe(1);
+    expect(visionCalls).toBe(2);
+    expect(await chat(14110,"/pending")).toContain("All caught up");
+  });
+  it("lets the owner combine pre-existing drafts explicitly with a currency",async()=>{
+    await sections();
+    await runInDurableObject(env.LEDGER.getByName("test-sheet"),async(_,state)=>{
+      for (const [key,d] of await state.storage.list<{pending:{receiptDetails:{partial?:boolean}}}>({prefix:"photo-draft:"})) {
+        delete d.pending.receiptDetails.partial;
+        await state.storage.put(key,d);
+      }
+    });
+    expect(await chat(14201,"/combine CAD",whole())).toContain("25.00 CAD");
+    expect(appends).toBe(0);
+    expect(buttons[0]).toMatch(/^approve-photo:/);
+  });
+  it("holds cropped items even when a currency was printed",async()=>{
+    visionText="RECEIPT_CURRENCY: CAD\nRECEIPT_SECTION: PARTIAL";
+    decisions.push(decision({items:[item("Soap",7,"CAD")]}),decision({items:[item("Brush",4,"CAD")]}));
+    await queuePhoto(14301,"crop");
+    await queuePhoto(14302,"crop-2");
+    await drainPhotos();
+    expect(appends).toBe(0);
+    expect(delivered.at(-1)).toContain("/combine");
+  });
+  it("keeps both originals if two extractions cannot be reconciled to the payment",async()=>{
+    await sections(31);
+    decisions.push(whole(),whole());
+    expect(await chat(14401,"/combine SAR")).toContain("couldn’t verify");
+    const pending=await chat(14402,"/pending");
+    expect(pending).toContain("#1");
+    expect(pending).toContain("#2");
+    expect(appends).toBe(0);
+  });
+  it("checks the original photos if neither open draft contains the printed total",async()=>{
+    await pair();
+    visionResults=["RECEIPT_SECTION: PARTIAL\nPens 5\nPaper 12", "RECEIPT_SECTION: PARTIAL\nPens 5\nInk 8\nPAID_TOTAL: 25"];
+    expect(await chat(14501,"/combine")).toContain("Which currency");
+    expect(await chat(14502,"CAD",whole())).toContain("One receipt · 25.00 CAD");
+    expect(visionCalls).toBe(4);
+    expect(appends).toBe(0);
+  });
+  it("uses the same overlap check after the semantic router maps a shared answer",async()=>{
+    await sections();
+    const user = "Les deux en CAD";
+    const answers=[{number:1,quote:"CAD"},{number:2,quote:"CAD"}];
+    expect(await chat(14503,user,{intent:"answer",answers})).toContain("overlap");
+    expect(appends).toBe(0);
+  });
+  it("applies a button selection only once",async()=>{
+    await pair();
+    await chat(14511,"CAD");
+    const both=buttons.find(b=>b.endsWith(":all"))!;
+    await tap(14512,both);
+    await drainPhotos();
+    expect(appends).toBe(2);
+    expect(await tap(14513,both)).toContain("out of date");
     expect(appends).toBe(2);
   });
 });

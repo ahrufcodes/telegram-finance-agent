@@ -59,8 +59,8 @@ export async function routePhotoReply(
               "Return ambiguous if you cannot uniquely identify the intended receipt(s). " +
               "Use answer for a clear reply or a request to recheck a photo, including questions about seeing the image. Match by photo number, distinctive description, or the sole open question. " +
               "Copy the exact answer phrase from the user verbatim for each matching number. Never invent, translate, or convert it. " +
-              "Apply one answer to multiple receipts only if the user explicitly says it covers them all and the questions match. " +
-              "Never assume a single currency applies to an entire batch.",
+              "An explicit shared answer for every photo, even in informal phrasing, needs one answer per compatible open question. Repeat the exact same currency quote for each one. " +
+              "Do not extend an answer to other photos without explicit scope.",
           },
           {
             role: "user",

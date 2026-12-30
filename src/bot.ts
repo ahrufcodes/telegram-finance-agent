@@ -68,6 +68,12 @@ export async function handleMessage(
   };
   const pendingPhoto = conversation.pending?.receiptId ? conversation.pending : undefined;
   const recheck = async () => {
+    if (pendingPhoto?.secondPhoto && run) {
+      run.result.status = "pending";
+      run.result.question = pendingPhoto.question;
+      run.result.approval = pendingPhoto.approval;
+      return;
+    }
     if (!pendingPhoto?.receiptFileId) {
       await reply("There’s no open photo to recheck. Use /pending to find a receipt or resend it.");
       return;
@@ -176,7 +182,7 @@ export async function handleMessage(
       '“Track Netflix $10 monthly on the 5th” → /subscriptions. “Remind me to pay rent every 1st” → /reminders. Times use Kigali.',
       '/chart shows spending by category. /insights compares periods. /undo_money reverses the last wallet, income, loan or savings message.',
       "/banter shows your preference. Use /banter on or /banter off.",
-      "/pending shows unfinished receipts and possible duplicates. Answer by number, skip one, or use /recheck to read a photo again.",
+      "/pending shows unfinished receipts and possible duplicates. Try “all CAD” for a shared currency, /recheck to reread a photo or /combine CAD for two sections of one bill.",
       "/month shows spending by category. /undo removes the latest expense. /cancel drops an unfinished request.",
     ].join("\n"));
     return;
@@ -387,6 +393,12 @@ export async function handleMessage(
     trips: prefs.trips, savedTrips: [...new Set(rows.flatMap(row => row.trip ? [row.trip] : []))],
   });
   if (decision.reviewReceipt) { await recheck(); return; }
+  // Cropped item lists need a complete bill. Never post a fragment on its own.
+  if (image && details?.partial && decision.intent === "log") {
+    decision.intent="ask";
+    decision.ask="This photo cuts through the item list. Send both sections and use /combine with the currency code, or send the full bill.";
+    decision.clarificationFor="log";
+  }
   if (run && !image && (!decision.continuesReceipt || !["log","ask"].includes(decision.intent))) {
     run.result.status = "pending";
     run.result.question = run.pending?.question;
@@ -409,6 +421,10 @@ export async function handleMessage(
   if (decision.intent === "settings" && decision.settings) {
     await settings(decision.settings, rows);
     return;
+  }
+  if (decision.continuesReceipt && !approve && pendingPhoto?.receiptDetails?.partial && decision.intent==="log") {
+    decision.intent="ask";
+    decision.ask="I need the full receipt. Use /combine with the currency code for two sections, or send the whole bill.";
   }
   if (decision.continuesReceipt && !image) {
     photoHash = conversation.pending?.receiptId;
@@ -512,7 +528,8 @@ export async function handleMessage(
     return;
   }
   const explicitRepeat = saveAgain || (decision.continuesReceipt && pendingPhoto?.saveAgain);
-  const receipt = separate?.receipt ?? (photoHash ? receiptId(photoHash, decision.items, details, explicitRepeat) : undefined);
+  const second = approve ? pendingPhoto?.secondPhoto : undefined;
+  const receipt = separate?.receipt ?? (photoHash ? receiptId(photoHash, decision.items, details, explicitRepeat, second?.hash) : undefined);
   if (receipt && !separate && !explicitRepeat) {
     const warning = duplicateWarning(rows, receipt);
     if (warning) {
@@ -522,7 +539,7 @@ export async function handleMessage(
       return;
     }
     if (receiptFileId) {
-      const card = await proposeMatch(env, storage, rows, receipt, receiptFileId, decision.items);
+      const card = await proposeMatch(env, storage, rows, receipt, receiptFileId, decision.items, second?.fileId);
       if (card) {
         if (decision.continuesReceipt || image) delete conversation.pending;
         if (run) { run.result.status = "match"; run.result.match = card; }

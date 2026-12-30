@@ -20,6 +20,7 @@ export async function reviewReceipt(env: Env, pending: PendingSession): Promise<
     receipt: true, receiptDetails: details, model: env.COHERE_CHAT_MODEL,
     priorReceipt: pending.draft.receiptResolution,
   });
+  if (details.partial && draft.intent === "log") throw Error("Incomplete receipt");
   if (draft.intent === "ask" && draft.ask) {
     return { ...pending, receiptDetails: details, priorText: input, draft, approval: undefined,
       question: "I rechecked the photo. " + draft.ask };

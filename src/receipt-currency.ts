@@ -9,6 +9,7 @@ export type ReceiptDetails = {
   paidTotal?: number;
   merchant?: string;
   invoiceDigest?: string;
+  partial?: boolean;
   printed: string;
   mark: string;
   location: string;
@@ -44,6 +45,7 @@ export function receiptDetails(extraction: string, caption = ""): ReceiptDetails
     paidTotal: /^\d{1,12}(?:\.\d{1,4})?$/.test(amount) && Number(amount) > 0 ? Number(amount) : undefined,
     merchant: merchant && !/^(unknown|none|n\/a)$/i.test(merchant) ? merchant.slice(0, 60) : undefined,
     invoiceDigest,
+    partial: field("RECEIPT_SECTION").toUpperCase() === "PARTIAL",
     printed,
     mark: field("CURRENCY_MARK"),
     location: field("MERCHANT_LOCATION"),

@@ -207,6 +207,10 @@ Check the confirmation before continuing. If the bot reports that a save may hav
 | Stop a reminder | `Stop reminders for Netflix` |
 | Ask for a briefing | `Give me a quick check-in` |
 
+**Answer once for several photos.** When every open receipt needs a currency, reply `all CAD` or `both are in EUR`. If you send just a code, choose a photo, type its number or reply `both`. The bot remembers that choice for up to five minutes while the drafts stay unchanged. You can still answer one photo directly or send `#2 JPY`.
+
+**One long receipt in two photos.** Send the two sections in one album. If both are pending, use `/combine CAD` with the actual currency. The bot compares overlapping lines against one paid total. Check the preview and tap **Save one receipt**. If the total cannot be verified, the two drafts remain open. The saved purchase includes fingerprints for both photos so either can be recognized on a resend.
+
 **Recheck a photo.** If the bot asks about an unclear receipt, tap **Recheck photo** or send `/recheck`. For a batch, use `/recheck #2`. The bot checks the original Telegram file and shows a preview before you save. The draft expires after 30 minutes. A fully discounted item can appear at zero when the paid items add up to the receipt total.
 
 **Already logged it?** Send the photo. The bot skips an identical file or matching dated, paid items unless merchant or invoice details conflict. To intentionally repeat a skipped purchase, put `save again` on its own caption line.

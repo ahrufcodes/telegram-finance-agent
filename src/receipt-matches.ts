@@ -175,6 +175,7 @@ export type MatchDraft = {
   target: number;
   receipt: string;
   fileId: string;
+  secondFileId?: string;
   items: ParsedItem[];
 };
 
@@ -207,6 +208,7 @@ export async function proposeMatch(
   receipt: string,
   fileId: string,
   items: ParsedItem[],
+  secondFileId?: string,
 ): Promise<MatchCard | undefined> {
   const { merchant, invoice, file } = receiptIdentity(receipt);
   const first = items[0];
@@ -240,6 +242,7 @@ export async function proposeMatch(
     target: target.rowNumber,
     receipt,
     fileId,
+    secondFileId,
     items,
     expiresAt: Date.now() + 30 * 60_000,
     snapshot: entrySnapshot(match.rows),
