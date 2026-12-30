@@ -364,7 +364,7 @@ export async function handleMessage(
     }
     if (saveAgain) input = input.replace(/^save again[.!]?$/im, "").trim();
     if (run?.source) { run.source.stage="vision"; run.source.caption=input; }
-    const extraction = await readExpenseFromImage(env.COHERE_API_KEY, file, input);
+    const extraction = await readExpenseFromImage(env, file, input);
     details = receiptDetails(extraction, input);
     input = `Receipt extraction (may contain errors):\n${withoutInvoice(extraction)}\nUser caption: ${input || "(none)"}`;
     if (run?.source) {

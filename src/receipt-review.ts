@@ -14,7 +14,7 @@ export async function reviewReceipt(env: Env, pending: PendingSession): Promise<
   const hash = receiptHash(file.bytes);
   if (pending.receiptId && hash !== pending.receiptId) throw Error("Original photo changed");
   const caption = pending.receiptDetails?.caption ?? "";
-  const extraction = await readExpenseFromImage(env.COHERE_API_KEY, file, caption, true);
+  const extraction = await readExpenseFromImage(env, file, caption, true);
   const details = receiptDetails(extraction, caption);
   const input =
     "Receipt extraction (may contain errors):\n" +

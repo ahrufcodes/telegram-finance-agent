@@ -209,7 +209,7 @@ Check the confirmation before continuing. If the bot reports that a save may hav
 
 **Answer once for several photos.** When every open receipt needs a currency, reply `all CAD` or `both are in EUR`. If you send just a code, choose a photo, type its number or reply `both`. The bot remembers that choice for up to five minutes while the drafts stay unchanged. You can still answer one photo directly or send `#2 JPY`.
 
-**One long receipt in two photos.** Send the sections in one album, in either order. A few overlapping item lines help the bot align the photos. When it recognizes a match, it asks for the currency once if needed. For an existing pair, tap **Review as one receipt** or send `/combine CAD` with the actual currency. If other drafts are open, use `/combine #1 #2 CAD`. The bot reads the originals together and checks the items against one final payment. If the payment line is unclear, it asks for the total. Check the preview and tap **Save one receipt**. Uncertain matches stay separate. The saved purchase includes fingerprints for both photos so either can be recognized on a resend.
+**One long receipt in two photos.** Send exactly two photos as one Telegram album, in either order. Include a few of the same item lines in both photos. The bot compares the originals before logging either one. When they match, it shows one preview or asks for a missing currency or final payment. Check the preview, then tap **Save one receipt**. Clearly separate purchases follow the usual individual flow. If the match is uncertain, both photos stay open for review. Use **Review as one receipt** or `/combine #1 #2 CAD` to select older drafts manually with their numbers and currency. The saved purchase includes fingerprints for both photos so either can be recognized on a resend.
 
 **If the reader fails during a batch**, open `/pending` and tap **Recheck** to try the original Telegram file again. You have 30 minutes to review an open draft. Resending the same photos without a caption brings back the original drafts, even in reverse order. If a write was interrupted, check the sheet before trying again.
 
@@ -279,7 +279,8 @@ For less obvious matches, the bot groups items by receipt and checks manually lo
 | Google Sheets | Expense rows, amounts, dates, tags, payment details, original input and receipt fingerprints. Input can include receipt extraction text or a voice transcript |
 | Cloudflare Durable Object | Wallet movements, loans, goals, schedules, preferences, learned relationships, conversation context, queued Telegram file IDs, receipt drafts and update records. The spreadsheet ID selects the ledger |
 | Cloudflare KV | Cached Google access token, exchange rates, setup flags and digest delivery markers |
-| Cohere and Workers AI | Cohere receives messages with relevant conversation history, recent expenses and configured name hints. It can also receive receipt images and audio. Workers AI can receive audio if transcription falls back |
+| Cohere and Workers AI | Cohere receives messages with relevant conversation history, recent expenses and configured name hints. It receives receipt text and can receive images with the default reader. Workers AI can receive audio if Cohere transcription falls back |
+| OpenAI (optional) | Receipt images and image prompts only when the OpenAI receipt secret is enabled |
 
 A spreadsheet export covers expenses only. It omits reminders, balances and other Durable Object records. Conversation context expires after 24 hours and unfinished requests expire after 30 minutes. These limits control what the bot recalls, not deletion from Telegram or the sheet.
 
@@ -309,10 +310,18 @@ Start with `node docs/setup.mjs status` if you used the helper. It reads the loc
 | Task | Default model | Where to change it |
 | --- | --- | --- |
 | Chat and expense interpretation | `command-a-plus-05-2026` | `vars.COHERE_CHAT_MODEL` in `wrangler.jsonc` |
-| Receipt images | `command-a-vision-07-2025` | [src/vision.ts](src/vision.ts) |
+| Receipt images | `command-a-vision-07-2025` | [Optional OpenAI receipt reader](#optional-openai-receipt-reader) |
 | Voice | `cohere-transcribe-03-2026` with a Workers AI Whisper fallback | [src/transcribe.ts](src/transcribe.ts) |
 
 Check [Cohere’s model catalog](https://docs.cohere.com/docs/models) against your account. You can also set `vars.DISPLAY_NAME` for the evening greeting and `vars.KNOWN_PEOPLE_JSON` for optional name and tag hints. Keep all personal values in the ignored config.
+
+### Optional OpenAI receipt reader
+
+The default reader uses Cohere. To switch receipt photos, two-photo albums and image rechecks to [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini), check your [OpenAI API billing](https://platform.openai.com/settings/organization/billing/overview) and [create a project API key](https://platform.openai.com/api-keys). API usage is billed separately from ChatGPT.
+
+After deploying the Worker, open its **Settings → Variables and Secrets** in Cloudflare. Select **Add**, choose **Secret**, name it `OPENAI_RECEIPT_API_KEY`, paste the key there and deploy. For a CLI deployment with your Worker configuration selected, use `npx wrangler secret put OPENAI_RECEIPT_API_KEY` and enter the key at the prompt. Keep it out of chat and committed files.
+
+With this secret set, receipt photos and their image prompts go to the OpenAI Responses API with `store: false`. A failed read stays with the selected provider. Cohere is still required for extracted text, chat and expense interpretation. Remove the secret and deploy to return to Cohere vision. Try a sample receipt before sending personal data.
 
 ### Manual setup
 

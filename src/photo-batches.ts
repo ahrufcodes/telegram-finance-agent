@@ -1,3 +1,4 @@
+import { prepareAlbum } from "./photo-album";
 import { keepForReview, type PhotoSource } from "./photo-recovery";
 import { standaloneCode } from "./receipt-currency";
 import { matchKey, openMatches, type MatchCard } from "./receipt-matches";
@@ -40,6 +41,8 @@ type Batch = {
   results: PhotoResult[];
   offset?: number;
   summaryFailures?: number;
+  albumReview?: string;
+  separate?: boolean;
 };
 const prefix = "photo-batch:";
 const drafts = "photo-draft:";
@@ -168,7 +171,7 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
     return;
   }
   const batches = [...(await store.list<Batch>({ prefix })).values()];
-  const waiting = batches.reduce((n, batch) => n + batch.photos.length - batch.results.length, 0);
+  const waiting = batches.reduce((n, batch) => n + (batch.albumReview ? 0 : batch.photos.length - batch.results.length), 0);
   const messages: string[] = [];
   if (waiting) messages.push("Still processing " + waiting + (waiting === 1 ? " receipt." : " receipts."));
   if (single) open.push(single);
@@ -372,8 +375,8 @@ async function sendSummary(env: Env, store: DurableObjectStorage, batch: Batch) 
   const id = Number(env.TELEGRAM_ALLOWED_USER_ID);
   const key = id + ":" + id;
   const conversation = await getConversation(store, key);
-  let text = batchSummary(results);
-  if (!batch.photos[0]?.answer && results.length === 2 && results.every(r => r.status === "pending" && !r.approval)) {
+  let text = batch.albumReview ?? batchSummary(results);
+  if (!batch.albumReview && !batch.separate && !batch.photos[0]?.answer && results.length === 2 && results.every(r => r.status === "pending" && !r.approval)) {
     const open = await openDrafts(store);
     if (open.length === 2 && open.every(d => results.some(r => r.messageId === d.messageId))) {
       const suggestion = await suggestPair(env, store, open, !!batch.group);
@@ -392,7 +395,10 @@ async function sendSummary(env: Env, store: DurableObjectStorage, batch: Batch) 
     await saveTurn(store, key, conversation, "Submitted " + results.length + " receipts", text);
   await sendMessage(env.TELEGRAM_BOT_TOKEN, id, text, {
     throwOnError: true,
-    buttons: photoButtons(results),
+    buttons: batch.albumReview && results.length === 1 && results[0]?.approval
+      ? [[{text:"Save one receipt", callback_data:"approve-photo:"+results[0].approval},
+          {text:"Skip", callback_data:"drop-photo:"+results[0].messageId}]]
+      : photoButtons(results),
     bold: [text.split("\n")[0]!, "Still open"],
   });
 }
@@ -409,10 +415,33 @@ export async function processNextPhoto(env: Env, store: DurableObjectStorage, pr
   const id = Number(env.TELEGRAM_ALLOWED_USER_ID);
   if (batch.offset === undefined) {
     if (!batch.photos[0]?.answer) await keepEarlierPhoto(store, id);
-    batch.offset = (await openDrafts(store)).at(-1)?.number ?? 0;
+    const open = await openDrafts(store);
+    batch.offset = open.at(-1)?.number ?? 0;
+    if (batch.group && batch.photos.length === 2 && !batch.photos.some(p => p.answer)) {
+      const marks = await Promise.all(batch.photos.map(p => store.get<{ status: string }>("update:" + p.id)));
+      if (marks.every(m => m?.status === "queued")) {
+        await sendChatAction(env.TELEGRAM_BOT_TOKEN, id, "typing");
+        const review = await prepareAlbum(env, store, batch.photos, open);
+        if (review === "separate") batch.separate = true;
+        else if (review) {
+          batch.albumReview = review.text;
+          batch.results = review.drafts.map(({number,messageId,label,pending})=>({
+            number,messageId,label,status:"pending",question:pending.question,
+            approval:pending.approval,retryRead:pending.retryRead,
+          }));
+          // An alarm or delivery retry can only repeat the same preview.
+          await store.transaction(async tx => {
+            for (const draft of review.drafts) await tx.put(draftKey(draft.messageId),draft);
+            if (review.choice) await tx.put(choiceKey,review.choice);
+            for (const p of batch.photos) await tx.put("update:"+p.id,{status:"done",startedAt:Date.now()});
+            await tx.put(key,batch);
+          });
+        }
+      }
+    }
   }
   const multi = batch.photos.length > 1 || Boolean(batch.photos[0]?.answer) || batch.offset > 0;
-  const photo = batch.photos[batch.results.length];
+  const photo = batch.albumReview ? undefined : batch.photos[batch.results.length];
   if (photo) {
     const marker = photo.answer ? "answer:" + photo.id + ":" + photo.messageId : "update:" + photo.id;
     const status = (await store.get<{ status: string }>(marker))?.status;
@@ -462,7 +491,7 @@ export async function processNextPhoto(env: Env, store: DurableObjectStorage, pr
       await tx.put(key, batch);
     });
   }
-  if (batch.results.length === batch.photos.length) {
+  if (batch.albumReview || batch.results.length === batch.photos.length) {
     if (multi) {
       try {
         await sendSummary(env, store, batch);

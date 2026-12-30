@@ -76,6 +76,34 @@ export async function pairReminder(store: DurableObjectStorage, open: BatchDraft
   return "I have " + pair + " in " + saved.currency + ". Tap Review as one receipt to check them again.";
 }
 
+export function pairPrompt(all: BatchDraft[], open: BatchDraft[], reading: PairReading, currency?: Currency) {
+  const expiresAt = Math.min(...open.map((d) => d.pending.expiresAt));
+  const choice: Choice = {
+    context: contextFor(all),
+    token: crypto.randomUUID().slice(0, 16),
+    join: true,
+    awaitingTotal: !!currency && !reading.details.paidTotal,
+    currency,
+    scope: open.map((d) => d.number),
+    expiresAt,
+    reading,
+  };
+  const total = reading.details.paidTotal;
+  const text = [
+    "These photos look like one receipt.",
+    total ? "I found one final payment of " + (currency ? formatMoney(total, currency) : String(total)) + "." : "",
+    currency
+      ? total
+        ? "Tap Review as one receipt to check it."
+        : "What was the final amount paid in " + currency + "? Send just the total."
+      : "Which currency did you pay in? Send the code once to preview both photos together.",
+    "Nothing saved yet.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { choice, text };
+}
+
 // Only prepare evidence. The two drafts remain separate until a preview is
 // requested, and the preview itself is read-only until the owner taps Save.
 export async function suggestPair(env: Env, store: DurableObjectStorage, open: BatchDraft[], album: boolean) {
@@ -92,31 +120,10 @@ export async function suggestPair(env: Env, store: DurableObjectStorage, open: B
   try {
     const reading = active?.reading ?? (await inspectPair(env, open));
     const currency = active?.currency ?? reading.currency ?? sharedCurrency(open);
-    const expiresAt = Math.min(...open.map((d) => d.pending.expiresAt));
-    if (expiresAt <= Date.now()) return;
-    await store.put(choiceKey, {
-      context,
-      token: crypto.randomUUID().slice(0, 16),
-      join: true,
-      awaitingTotal: !!currency && !reading.details.paidTotal,
-      currency,
-      scope: open.map((d) => d.number),
-      expiresAt,
-      reading,
-    } satisfies Choice);
-    const total = reading.details.paidTotal;
-    return [
-      "These photos look like one receipt.",
-      total ? "I found one final payment of " + (currency ? formatMoney(total, currency) : String(total)) + "." : "",
-      currency
-        ? total
-          ? "Tap Review as one receipt to check it."
-          : "What was the final amount paid in " + currency + "? Send just the total."
-        : "Which currency did you pay in? Send the code once to preview both photos together.",
-      "Nothing saved yet.",
-    ]
-      .filter(Boolean)
-      .join("\n");
+    const { choice, text } = pairPrompt(open, open, reading, currency);
+    if (choice.expiresAt <= Date.now()) return;
+    await store.put(choiceKey, choice);
+    return text;
   } catch {
     // Unsupported or uncertain reads must leave both original drafts intact.
     return;
@@ -203,11 +210,9 @@ export async function currencyChoice(
     return true as const;
   };
   if (callback && previous?.token !== callback[1]) return reply("That selection is out of date. Check /pending.");
-  if (
-    !open.length ||
-    (message.reply_to_message && open.some((d) => d.messageId === message.reply_to_message?.message_id))
-  )
-    return;
+  if (!open.length) return;
+  const replied = open.find((d) => d.messageId === message.reply_to_message?.message_id);
+  if (replied && !(previous?.join && previous.reading && previous.scope?.includes(replied.number))) return;
   if (!combine && /^\/combine\b/i.test(text))
     return reply("Use /combine with the currency code or name two photos, like /combine #1 #2 CAD.");
   const all = open.map((d) => d.number);
@@ -347,7 +352,7 @@ export async function currencyChoice(
               ? "I couldn’t confirm where the two photos overlap."
               : reason === "Pair too large"
                 ? "The two images are too large to read together. Send them as photos."
-                : reason.startsWith("Cohere vision failed") || reason.startsWith("Expense interpretation failed")
+                : /^(?:OpenAI|Cohere) vision failed/.test(reason) || reason.startsWith("Expense interpretation failed")
                   ? "The receipt reader is temporarily unavailable."
                   : "I couldn’t verify one paid total from the two sections.";
       return reply(issue + " I kept both photos and " + currency + ". Nothing saved.", [

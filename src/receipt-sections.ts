@@ -80,7 +80,11 @@ function paymentSupports(line: string, total: number) {
   return false;
 }
 
-export async function inspectPair(env: Env, open: BatchDraft[]): Promise<PairReading> {
+export async function inspectPair(
+  env: Env,
+  open: BatchDraft[],
+  canRead?: (hashes: string[]) => Promise<boolean>,
+): Promise<PairReading> {
   if (open.length !== 2) throw Error("Expected a pair");
   const [a, b] = [open[0]!.pending, open[1]!.pending];
   const download = async (p: typeof a) => {
@@ -92,7 +96,8 @@ export async function inspectPair(env: Env, open: BatchDraft[]): Promise<PairRea
   };
   const [left, right] = await Promise.all([download(a), download(b)]);
   if (left.hash === right.hash) throw Error("Identical photos");
-  const output = await readExpenseFromImage(env.COHERE_API_KEY, left.file, "", false, right.file);
+  if (canRead && !(await canRead([left.hash, right.hash]))) throw Error("Known photo");
+  const output = await readExpenseFromImage(env, left.file, "", false, right.file);
   const status = field(output, "PAIR_STATUS").toUpperCase();
   if (status === "SEPARATE") throw Error("Separate purchases");
   const x = a.receiptDetails,
