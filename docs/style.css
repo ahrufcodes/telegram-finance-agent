@@ -103,3 +103,40 @@ footer{font-size:14px;padding-block:30px;border-top:1px solid var(--rule);color:
 @media(min-width:851px) and (max-height:810px){
   header{height:76px}.hero{padding:34px 0 62px}.chat-head{height:68px}.conversation{min-height:396px;padding-block:17px}.prompts{min-height:66px}.caption{top:calc(100% + 12px)}
 }
+
+/* Watch the film */
+.watch-link{gap:8px;white-space:nowrap}
+.film{display:grid;grid-template-columns:34% 1fr;gap:7%;align-items:center;border-top:1px solid var(--rule);padding-block:clamp(56px,7vw,95px)}
+.film-story p,.player p{color:var(--mute);font-size:17px;line-height:1.58;letter-spacing:-.02em;margin:0 0 21px}
+.film-story .link{color:var(--green)}
+.player{min-width:0}
+video{display:block;max-width:100%;height:auto;aspect-ratio:16/9;border-radius:19px;background:#0d2633;box-shadow:0 15px 32px #103e3614}
+video:focus-visible{outline:3px solid #e47313;outline-offset:4px}
+.credits{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:7px;font-size:12px;margin:16px 0;color:var(--mute)}
+.credits a{font-weight:600}
+.player details{padding:13px 0;border-top:1px solid var(--rule)}
+.player summary{font-size:15px;letter-spacing:-.01em}
+.player p{margin:12px 0 0;font-size:15px}
+
+/* Step-by-step dashboard setup */
+.guide{border:1px solid var(--rule);border-radius:22px;background:white;padding:clamp(18px,2.5vw,32px);min-width:0;scroll-margin-block:18px}
+.guide li{padding:0;overflow-wrap:anywhere}
+.guide li:before{content:none}
+.guide h3{font-size:23px;letter-spacing:-.045em;margin:0 0 14px;line-height:1.25}
+.guide h3:focus{outline:none}
+.guide p{font-size:15px;line-height:1.56;max-width:none;margin:12px 0}
+.guide p a,.copy{color:var(--green);text-decoration:underline;text-underline-offset:3px;font-weight:600}
+.guide code{font-size:.94em;color:var(--ink)}
+.guide pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f2;border:1px solid var(--rule);padding:15px;border-radius:10px;line-height:1.65;font-size:14px;margin:14px 0 0}
+.guide .copy{font-size:13px;padding:9px 0}
+.step-count{color:var(--green);font-size:13px;font-weight:600;margin-bottom:10px}
+.guide progress{appearance:none;display:block;border:0;border-radius:6px;width:100%;height:5px;margin-bottom:23px;overflow:hidden}
+.guide-actions{display:flex;align-items:center;justify-content:space-between;padding-top:18px;margin-top:19px;border-top:1px solid var(--rule);font-size:14px;font-weight:600}
+.guide-actions .primary{padding:13px 20px}
+.guide-actions button:disabled{opacity:.42;cursor:default}
+@media(max-width:850px){
+  .film{grid-template-columns:1fr;gap:25px}.film h2{max-width:460px}.film-story p{font-size:16px}
+}
+@media(max-width:500px){
+  .watch-link{gap:5px}.credits{font-size:11px}.guide h3{font-size:21px}.guide pre{font-size:13px}.guide p{font-size:15px}video{border-radius:12px}.film{padding-block:44px}
+}

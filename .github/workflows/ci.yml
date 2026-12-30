@@ -32,6 +32,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node --check docs/demo.js
+      - run: node --check docs/guide.js
       - run: npm run check
       - name: Bundle the dashboard and CLI configurations offline
         run: |

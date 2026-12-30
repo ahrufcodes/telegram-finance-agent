@@ -11,11 +11,12 @@
   <meta property="og:image" content="https://ahrufcodes.github.io/telegram-finance-agent/share.png">
   <meta property="og:image:alt" content="A sample Telegram chat showing a 640 SAR monthly report with category totals.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Telegram Finance Agent — Track spending in Telegram</title>
   <link rel="icon" href="plane.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <script src="demo.js" defer></script>
+  <script src="guide.js" defer></script>
 </head>
 <body id="top">
   <header class="wrap">
@@ -32,8 +33,8 @@
         <a class="version" href="https://github.com/ahrufcodes/telegram-finance-agent/releases/tag/v1.0.0"><span></span> Open source · v1.0.0 <b>↗</b></a>
         <h1 id="headline">Track spending<br>in <em>Telegram.<svg viewBox="0 0 350 21" fill="none" aria-hidden="true"><path d="M5 17 Q140 -2 344 9 Q245 5 146 14" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg></em></h1>
         <p>Send a voice note, receipt photo, or text. Your bot saves expenses to Google Sheets and answers questions about your spending.</p>
-        <div class="actions"><a class="primary" href="#setup">Set up your bot <span aria-hidden="true">↓</span></a><a class="link" href="https://github.com/ahrufcodes/telegram-finance-agent#readme">Read the guide <span aria-hidden="true">↗</span></a></div>
-        <div class="note">166 currencies <i></i> No bank connection <i></i> MIT license</div>
+        <div class="actions"><a class="primary" href="#setup">Set up your bot <span aria-hidden="true">↓</span></a><a class="link watch-link" href="#watch"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="11" stroke="currentColor" stroke-width="1.6"/><path d="M10 7.5v9l7-4.5z" fill="currentColor"/></svg>Watch demo · 0:37</a></div>
+        <div class="note">166 currencies <i></i> No bank connection <i></i> MIT code</div>
       </div>
       <section class="preview" id="demo" aria-label="Try the bot with fictional data">
         <div class="chat">
@@ -51,17 +52,87 @@
         <p class="caption">Choose an example · Fictional data stays in this browser</p>
       </section>
     </section>
-    <section class="band" id="setup">
+    <section id="watch" class="wrap film" aria-labelledby="film-title">
+      <div class="film-story">
+        <div class="eyebrow">37-second demo</div>
+        <h2 id="film-title">From voice note to spreadsheet.</h2>
+        <p>Follow a 35 SAR lunch from Telegram into Google Sheets. See what it adds to April’s spending, then snooze a rent reminder.</p>
+        <a href="#demo" class="link">Try the sample chat <span aria-hidden="true">↑</span></a>
+      </div>
+      <div class="player">
+        <video controls playsinline preload="none" width="1920" height="1080" poster="media/poster.jpg"
+          aria-label="Telegram Finance Agent demo · Voice by elevenlabs.io" title="Telegram Finance Agent demo · Voice by elevenlabs.io">
+          <source src="media/telegram-finance-agent.mp4" type="video/mp4">
+          <track kind="captions" src="media/demo.vtt" srclang="en" label="English" default>
+          <a href="media/telegram-finance-agent.mp4">Open the demo video</a>
+        </video>
+        <div class="credits"><span>Fictional data · Voice by elevenlabs.io</span><a href="media/telegram-finance-agent.mp4">Open MP4 ↗</a></div>
+        <details id="transcript">
+          <summary>Transcript and credits</summary>
+          <p>Over soft music, a paper plane folds into the Telegram icon. The creator has tracked spending in Telegram for more than six months.</p>
+          <p>A voice note says, “Lunch was thirty-five Saudi riyals. I paid by card.” The bot confirms the purchase and adds a row to Google Sheets.</p>
+          <p>The user asks about April spending. Six purchases total 640 SAR. Food accounts for 320 SAR, transport 160, groceries 96 and subscriptions 64.</p>
+          <p>A reminder chimes. The user snoozes rent for an hour, moving it from 9 to 10 AM. The film credits OpenAI Codex and closes with the open-source project on GitHub.</p>
+          <p>Music by Out To The World (“Observatory”) and sound effects from Epidemic Sound. The synthetic voice is from ElevenLabs. <a href="https://github.com/ahrufcodes/telegram-finance-agent/blob/main/docs/media/README.md">Film credits and usage</a></p>
+        </details>
+      </div>
+    </section>
+    <section class="band" id="setup" aria-labelledby="setup-title">
       <div class="wrap split">
-        <div><div class="eyebrow">Getting started</div><h2>Run your own bot.</h2>
-        <p>One Telegram account, one dedicated spreadsheet. You’ll need Node.js 24, Git, and accounts with Telegram, Google Cloud, Cloudflare, and Cohere. Provider fees may apply.</p>
-        <a class="primary" href="https://github.com/ahrufcodes/telegram-finance-agent#set-up-your-bot">Open the setup guide <span aria-hidden="true">↗</span></a></div>
-        <ol>
-          <li><strong>Pair a new Telegram bot</strong><p>Create a bot with BotFather. Send it the private pairing message from the setup helper.</p></li>
-          <li><strong>Connect Google Sheets</strong><p>Share a blank spreadsheet with your service account and prepare the six secret values locally.</p></li>
-          <li><strong>Deploy and connect</strong><p>Use the button once your secrets are ready. Finish with the guide’s <code>connect</code> command and send <code>/start</code> in Telegram.</p>
-          <a class="deploy" href="https://deploy.workers.cloudflare.com/?url=https://github.com/ahrufcodes/telegram-finance-agent"><svg viewBox="0 0 32 20" width="29" height="20" fill="currentColor" aria-hidden="true"><path d="M2 15a4 4 0 0 1 5-4 8 8 0 0 1 16-2l-2 6zM1 17h19l-1 2H1zm22-2 2-5a6 6 0 0 1 6 5zm-1 2h9v2H21z"/></svg>Deploy to Cloudflare <span aria-hidden="true">↗</span></a></li>
-        </ol>
+        <div>
+          <div class="eyebrow">Guided setup</div><h2 id="setup-title">Run your own bot.</h2>
+          <p>Start with a new Telegram bot and a blank spreadsheet. This guide uses the Cloudflare dashboard. You’ll need GitHub, Telegram, Google Cloud, Cohere and Cloudflare accounts. Provider fees may apply.</p>
+          <p>Keep keys on your computer and in your Worker’s secrets. This page never asks you to paste them.</p>
+          <a class="link" href="https://github.com/ahrufcodes/telegram-finance-agent#set-up-your-bot">Full guide and CLI setup <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="guide">
+          <ol id="steps">
+            <li>
+              <h3 tabindex="-1">Get the project</h3>
+              <p>Install <a href="https://git-scm.com/downloads">Git</a> and <a href="https://nodejs.org/en/download">Node.js 24</a>. Open Terminal or PowerShell and run these commands in order.</p>
+              <pre><code>git clone https://github.com/ahrufcodes/telegram-finance-agent.git
+cd telegram-finance-agent
+npm ci
+npm run check
+node docs/setup.mjs init</code></pre>
+              <p>Once the tests pass, look for a private <code>/start</code> message. Keep this terminal open and open <code>private/setup.env</code> in a text editor.</p>
+            </li>
+            <li>
+              <h3 tabindex="-1">Pair your Telegram account</h3>
+              <p>Send <code>/newbot</code> to <a href="https://t.me/BotFather">@BotFather</a>. Choose a name and username. Save the token after <code>TELEGRAM_BOT_TOKEN=</code> in your local setup file.</p>
+              <p>In a private chat with your new bot, tap Start and send the exact <code>/start</code> message printed in your terminal, including the code. Keep the token private. Your bot will stay quiet until you finish setup.</p>
+            </li>
+            <li>
+              <h3 tabindex="-1">Give the bot a blank sheet</h3>
+              <p>Choose a <a href="https://console.cloud.google.com/projectselector2/home/dashboard">Google Cloud project</a> and <a href="https://console.cloud.google.com/apis/library/sheets.googleapis.com">enable the Sheets API</a>. In <a href="https://console.cloud.google.com/iam-admin/serviceaccounts">Service Accounts</a>, create an account. You can skip the project role.</p>
+              <p>Open the account, then choose <b>Keys → Add key → Create new key → JSON</b>. Save the file outside the project folder.</p>
+              <p>Create a <a href="https://sheets.new">blank sheet</a>. Rename its first tab <code>Expenses</code>. Share it with the service account’s email as Editor. Keep general access restricted.</p>
+              <p>Copy the ID between <code>/d/</code> and <code>/edit</code> in the sheet’s URL to <code>GOOGLE_SHEET_ID=</code> in your setup file.</p>
+            </li>
+            <li>
+              <h3 tabindex="-1">Prepare the six secrets</h3>
+              <p>Add a <a href="https://dashboard.cohere.com/api-keys">Cohere API key</a> after <code>COHERE_API_KEY=</code>. Leave <code>KV_NAMESPACE_ID</code> blank and keep the original pairing code. Save the file.</p>
+              <p>Replace the quoted path with your downloaded JSON file’s path. Run this in the same terminal.</p>
+              <pre><code>node docs/setup.mjs cloud "/path/to/your-google-key.json"</code></pre>
+              <p>The helper checks your Telegram pairing and creates <code>private/cloudflare.env</code>. Keep this file private.</p>
+            </li>
+            <li>
+              <h3 tabindex="-1">Deploy on Cloudflare</h3>
+              <p>Connect GitHub and choose a new repository, preferably private. Use the Worker name in <code>private/cloudflare.env</code>.</p>
+              <a class="deploy" href="https://deploy.workers.cloudflare.com/?url=https://github.com/ahrufcodes/telegram-finance-agent">Deploy to Cloudflare <span aria-hidden="true">↗</span></a>
+              <p>Enter each of the six values below <code>WORKER_NAME</code> in its matching secret field. Copy everything after the first equals sign, including braces in the JSON value.</p>
+              <p>Create a new KV namespace, deploy and copy your Worker’s HTTPS address ending in <code>.workers.dev</code>.</p>
+            </li>
+            <li>
+              <h3 tabindex="-1">Connect and try a purchase</h3>
+              <p>Replace the sample URL with your Worker address, without <code>/telegram</code>. Run both commands in your project folder.</p>
+              <pre><code>node docs/setup.mjs connect https://telegram-finance-agent.your-subdomain.workers.dev
+node docs/setup.mjs status</code></pre>
+              <p>Check the webhook address. In your private chat, send <code>/start</code>, then <code>Coffee 5 SAR cash</code>. Check for a 5 SAR row in the sheet. Send <code>/undo</code> while it’s the latest expense to remove it.</p>
+              <p><a href="https://github.com/ahrufcodes/telegram-finance-agent#everyday-use">Explore more examples</a> · <a href="https://github.com/ahrufcodes/telegram-finance-agent#troubleshooting">Troubleshooting</a></p>
+            </li>
+          </ol>
+        </div>
       </div>
     </section>
     <section class="wrap split" id="privacy">
@@ -73,6 +144,6 @@
       </div>
     </section>
   </main>
-  <footer class="wrap"><div>Telegram Finance Agent · Built with OpenAI Codex</div><a href="https://github.com/ahrufcodes/telegram-finance-agent/blob/main/LICENSE">MIT license ↗</a></footer>
+  <footer class="wrap"><div>Telegram Finance Agent · Built with OpenAI Codex</div><a href="https://github.com/ahrufcodes/telegram-finance-agent/blob/main/LICENSE">MIT software license ↗</a></footer>
 </body>
 </html>

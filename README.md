@@ -1,8 +1,14 @@
 # Telegram Finance Agent
 
-[**Try the interactive demo**](https://ahrufcodes.github.io/telegram-finance-agent/) · [Release notes](https://github.com/ahrufcodes/telegram-finance-agent/releases/tag/v1.0.0) · [MIT license](LICENSE)
+[**Watch the 37-second demo**](https://ahrufcodes.github.io/telegram-finance-agent/#watch) · [Try the sample chat](https://ahrufcodes.github.io/telegram-finance-agent/#demo) · [Release notes](https://github.com/ahrufcodes/telegram-finance-agent/releases/tag/v1.0.0) · [MIT software license](LICENSE)
 
 Send a message, voice note or receipt photo to your own Telegram bot. It records expenses in Google Sheets and answers follow-up questions using the rows you saved.
+
+**37-second demo** · Fictional expenses · Voice by [elevenlabs.io](https://elevenlabs.io/) · [Film credits](docs/media/README.md)
+
+https://github.com/user-attachments/assets/fec867c0-c350-4223-8635-e30b4700da2c
+
+[Watch with captions](https://ahrufcodes.github.io/telegram-finance-agent/#watch) · [Transcript](https://ahrufcodes.github.io/telegram-finance-agent/#transcript) · [Open MP4](https://ahrufcodes.github.io/telegram-finance-agent/media/telegram-finance-agent.mp4)
 
 [Set up your bot](#set-up-your-bot) · [Log your first expense](#your-first-expense) · [Examples](#everyday-use) · [Commands](#commands) · [Troubleshooting](#troubleshooting)
 
@@ -32,7 +38,9 @@ I’ve used this bot for more than six months. I wanted to say “Lunch was 35 S
 
 You can [try the sample chat](https://ahrufcodes.github.io/telegram-finance-agent/#demo) without accounts. Undo a lunch to see the total change, inspect the sample transactions, or snooze a reminder. The examples run in your browser using fictional data.
 
-For your own bot, follow steps 1–3, then choose the **Cloudflare button** or **Wrangler CLI** in step 4. Both paths finish by connecting Telegram in step 6.
+**New to Cloudflare?** [Follow the step-by-step setup](https://ahrufcodes.github.io/telegram-finance-agent/#setup) in a separate tab. It walks you through the dashboard route and never asks you to enter credentials on the site.
+
+For the full instructions below, follow steps 1–3, then choose the **Cloudflare button** or **Wrangler CLI** in step 4. Both paths finish by connecting Telegram in step 6.
 
 Install [Git](https://git-scm.com/downloads) and [Node.js 24](https://nodejs.org/en/download) with npm. Open a terminal on macOS or Linux, or PowerShell on Windows. After cloning, run all commands from the project folder.
 
@@ -334,4 +342,4 @@ Contributions are welcome. Use fictional examples, add a regression test for beh
 
 ## License
 
-[MIT](LICENSE). The site uses [Inter under the SIL Open Font License](docs/fonts/OFL.txt).
+The software is [MIT licensed](LICENSE). The [demo film and soundtrack](docs/media/README.md) are excluded. The site uses [Inter under the SIL Open Font License](docs/fonts/OFL.txt).
