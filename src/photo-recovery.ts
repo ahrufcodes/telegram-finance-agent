@@ -55,6 +55,12 @@ export async function resumePhoto(storage: ConversationStorage, run: PhotoRun, f
   );
   if (!found) return false;
   const { number, messageId, label, pending } = found;
+  // An explicit resend near the end of a draft's lifetime should leave enough
+  // time to finish the review. Never revive expired drafts or stale approvals.
+  if (!pending.approval && pending.expiresAt - Date.now() < 5 * 60_000) {
+    pending.expiresAt = Date.now() + 30 * 60_000;
+    await storage.put("photo-draft:" + messageId, found);
+  }
   Object.assign(run.result, {
     number,
     messageId,

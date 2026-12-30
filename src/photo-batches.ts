@@ -1,7 +1,7 @@
 import { keepForReview, type PhotoSource } from "./photo-recovery";
 import { standaloneCode } from "./receipt-currency";
 import { matchKey, openMatches, type MatchCard } from "./receipt-matches";
-import { choiceKey, currencyChoice } from "./photo-choices";
+import { choiceKey, currencyChoice, pairReminder, suggestPair } from "./photo-choices";
 import { routePhotoReply } from "./photo-replies";
 import { formatMoney } from "./format";
 import { getConversation, saveTurn } from "./session";
@@ -89,8 +89,10 @@ export async function armPhotoAlarm(store: DurableObjectStorage) {
 export async function openDrafts(store: DurableObjectStorage) {
   const open: BatchDraft[] = [];
   for (const [key, draft] of await store.list<BatchDraft>({ prefix: drafts })) {
-    if (draft.pending.expiresAt <= Date.now()) await store.delete(key);
-    else open.push(draft);
+    if (draft.pending.expiresAt <= Date.now()) {
+      await store.delete(key);
+      await store.delete(choiceKey);
+    } else open.push(draft);
   }
   return open.sort((a, b) => a.number - b.number);
 }
@@ -147,8 +149,10 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
     const messageId = Number(drop[1]);
     const draft = open.find((d) => d.messageId === messageId);
     let removed = false;
-    if (draft) removed = await store.delete(draftKey(messageId));
-    else if (single?.messageId === messageId) {
+    if (draft) {
+      removed = await store.delete(draftKey(messageId));
+      await store.delete(choiceKey);
+    } else if (single?.messageId === messageId) {
       delete conversation.pending;
       conversation.history = [];
       await store.put("conversation:" + key, conversation);
@@ -179,7 +183,9 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
       retryRead: d.pending.retryRead,
     }),
   );
-  for (const r of results) messages.push("#" + r.number + (r.label ? " · " + r.label : "") + " — " + r.question);
+  const reminder = open.length === 2 ? await pairReminder(store, open) : undefined;
+  if (reminder) messages.push(reminder);
+  else for (const r of results) messages.push("#" + r.number + (r.label ? " · " + r.label : "") + " — " + r.question);
   const matches = await openMatches(store);
   if (matches.length) {
     messages.push("Possible duplicates · choose a receipt to review");
@@ -190,7 +196,7 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
     }
   }
   if (!messages.length) messages.push("All caught up. No receipts are waiting.");
-  if (results.some(r => r.status === "pending" && !r.retryRead && !r.approval)) messages.push("Reply to the photo or answer by number. Skip drops only that draft.");
+  if (!reminder && results.some(r => r.status === "pending" && !r.retryRead && !r.approval)) messages.push("Reply to the photo or answer by number. Skip drops only that draft.");
   await sendMessage(env.TELEGRAM_BOT_TOKEN, id, messages.join("\n"), { buttons: photoButtons(results.slice(0, 30)) });
 }
 
@@ -263,6 +269,10 @@ export async function queueDraftReply(env: Env, store: DurableObjectStorage, id:
   });
   if (!answers) return false;
   if (!answers.length) {
+    if (open.length === 2 && await pairReminder(store, open)) {
+      await manageDrafts(env, store, message, open);
+      return true;
+    }
     const list = open.map((d) => "#" + d.number + (d.label ? " " + d.label : "")).join(", ");
     await sendMessage(
       env.TELEGRAM_BOT_TOKEN,
@@ -362,7 +372,17 @@ async function sendSummary(env: Env, store: DurableObjectStorage, batch: Batch) 
   const id = Number(env.TELEGRAM_ALLOWED_USER_ID);
   const key = id + ":" + id;
   const conversation = await getConversation(store, key);
-  const text = batchSummary(results);
+  let text = batchSummary(results);
+  if (!batch.photos[0]?.answer && results.length === 2 && results.every(r => r.status === "pending" && !r.approval)) {
+    const open = await openDrafts(store);
+    if (open.length === 2 && open.every(d => results.some(r => r.messageId === d.messageId))) {
+      const suggestion = await suggestPair(env, store, open, !!batch.group);
+      if (suggestion) {
+        const context = results.some(r => r.resumed) ? "Already open · #" + open[0]!.number + ", #" + open[1]!.number + "\n" : "";
+        text = context + suggestion;
+      }
+    }
+  }
   const rows = results.flatMap((r) => r.rows ?? []);
   if (rows.length) {
     conversation.lastSavedRows = rows;

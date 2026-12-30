@@ -1,6 +1,8 @@
 import { formatMoney } from "./format";
 import { parseExpenseText } from "./parse";
-import { receiptDetails, withoutInvoice } from "./receipt-currency";
+import { isIsoDate } from "./dates";
+import { todayInKigali } from "./fx";
+import { receiptDetails, resolveReceiptCurrency, withoutInvoice } from "./receipt-currency";
 import { downloadTelegramFile } from "./telegram";
 import { receiptHash } from "./receipts";
 import { readExpenseFromImage } from "./vision";
@@ -14,11 +16,8 @@ export function possibleSections(open: BatchDraft[]) {
   const [a, b] = open.map((d) => d.pending);
   const left = a!.receiptDetails,
     right = b!.receiptDetails;
-  if (!left || !right || (left.invoiceDigest && right.invoiceDigest && left.invoiceDigest !== right.invoiceDigest))
-    return false;
-  if (left.paidTotal && right.paidTotal && left.paidTotal !== right.paidTotal) return false;
+  if (!left || !right) return false;
   if (left.partial || right.partial) return true;
-  if (left.paidTotal && right.paidTotal) return false;
   // Look for overlapping item rows across crops, excluding template fields.
   const rows = (draft: typeof a) =>
     new Set(
@@ -46,68 +45,125 @@ export function possibleSections(open: BatchDraft[]) {
   );
 }
 
-// Reconcile the two independent extractions. Use one independently observed
-// final charge as the constraint, then require approval of the exact preview.
-export async function combineDrafts(env: Env, open: BatchDraft[], currency: Currency): Promise<BatchDraft> {
-  const [first, second] = open;
-  if (!first || !second || open.length !== 2) throw Error("Expected a pair");
-  // Reuse successful extractions. Recover missing sections from the same
-  // Telegram file IDs and check any hashes already established on first read.
-  let a = first.pending,
-    b = second.pending;
-  const missing = (part: typeof a) => !part.priorText || !part.receiptId;
-  const needsTotal = !a.receiptDetails?.paidTotal && !b.receiptDetails?.paidTotal;
-  if (missing(a) || missing(b) || needsTotal) {
-    const recoverMissing = missing(a) || missing(b);
-    const reread = async (part: typeof a) => {
-      if (recoverMissing && !missing(part)) return part;
-      if (!part.receiptFileId) throw Error("Missing photo");
-      const file = await downloadTelegramFile(env.TELEGRAM_BOT_TOKEN, part.receiptFileId);
-      const hash = receiptHash(file.bytes);
-      if (part.receiptId && hash !== part.receiptId) throw Error("Changed photo");
-      const caption = part.receiptDetails?.caption ?? "";
-      const text = await readExpenseFromImage(env.COHERE_API_KEY, file, caption, true);
-      return {
-        ...part,
-        receiptId: hash,
-        receiptDetails: receiptDetails(text, caption),
-        priorText: withoutInvoice(text) + "\nUser caption: " + caption,
-      };
-    };
-    [a, b] = await Promise.all([reread(a), reread(b)]);
-  }
+// A joint pass is independent of the per-crop transcription. In particular,
+// a subtotal or barcode read from a partial photo must not veto a visual match.
+export type PairReading = {
+  hashes: [string, string];
+  details: ReturnType<typeof receiptDetails>;
+  transcript: string;
+  currency?: Currency;
+};
+
+function field(text: string, key: string) {
+  const lines = text
+    .replace(/\*\*/g, "")
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s.toUpperCase().startsWith(key + ":"));
+  return lines.length === 1 ? lines[0]!.slice(key.length + 1).trim() : "";
+}
+
+function paymentSupports(line: string, total: number) {
+  // Compare the literal printed amount, including decimal comma formats.
+  const localized = line
+    .replace(/[٠-٩۰-۹]/gu, (ch) => String(ch.charCodeAt(0) % 16))
+    .replace(/٫/g, ".")
+    .replace(/٬/g, ",");
+  const tokens = localized.match(/\d+(?:[.,]\d+)*/g) ?? [];
+  if (tokens.length !== 1) return false;
+  const raw = tokens[0]!;
+  // A decimal separator is not a thousands separator. Never turn 0.25 into 25.
+  if (/^\d+(?:[.,]\d+)?$/.test(raw) && Number(raw.replace(",", ".")) === total) return true;
+  if (/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(raw)) return Number(raw.replace(/,/g, "")) === total;
+  if (/^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$/.test(raw))
+    return Number(raw.replace(/\./g, "").replace(",", ".")) === total;
+  return false;
+}
+
+export async function inspectPair(env: Env, open: BatchDraft[]): Promise<PairReading> {
+  if (open.length !== 2) throw Error("Expected a pair");
+  const [a, b] = [open[0]!.pending, open[1]!.pending];
+  const download = async (p: typeof a) => {
+    if (!p.receiptFileId) throw Error("Missing photo");
+    const file = await downloadTelegramFile(env.TELEGRAM_BOT_TOKEN, p.receiptFileId);
+    const hash = receiptHash(file.bytes);
+    if (p.receiptId && p.receiptId !== hash) throw Error("Changed photo");
+    return { file, hash };
+  };
+  const [left, right] = await Promise.all([download(a), download(b)]);
+  if (left.hash === right.hash) throw Error("Identical photos");
+  const output = await readExpenseFromImage(env.COHERE_API_KEY, left.file, "", false, right.file);
+  const status = field(output, "PAIR_STATUS").toUpperCase();
+  if (status === "SEPARATE") throw Error("Separate purchases");
   const x = a.receiptDetails,
     y = b.receiptDetails;
+  const conflict =
+    (x?.invoiceDigest && y?.invoiceDigest && x.invoiceDigest !== y.invoiceDigest) ||
+    (x?.paidTotal && y?.paidTotal && x.paidTotal !== y.paidTotal);
+  if (status !== "OVERLAP" && (status !== "CONTINUATION" || conflict)) throw Error("Unclear overlap");
+  const details = receiptDetails(output);
+  const date = field(output, "RECEIPT_DATE");
+  // Let the existing tender, date and shared-symbol rules check the country.
+  // Only a quote found in the shop fields is eligible as location evidence.
+  const currency = resolveReceiptCurrency(
+    details,
+    {
+      source: "merchant",
+      confidence: "high",
+      country: field(output, "MERCHANT_COUNTRY"),
+      quote: field(output, "COUNTRY_EVIDENCE"),
+    },
+    isIsoDate(date) ? date : todayInKigali(),
+  ).currency;
+  const contradictsBoth =
+    x?.paidTotal && y?.paidTotal && x.paidTotal !== details.paidTotal && y.paidTotal !== details.paidTotal;
+  if (contradictsBoth || !details.paidTotal || !paymentSupports(field(output, "PAYMENT_LINE"), details.paidTotal)) {
+    details.paidTotal = undefined;
+  }
+  // Only this reconciled transcript is passed downstream. Do not reintroduce
+  // either crop's prices, guessed invoice identifiers or duplicated lines.
+  const transcript = withoutInvoice(output)
+    .split(/\r?\n/)
+    .filter(
+      (line) => !/^(\s|\*)*(?:PAIR_STATUS|PAYMENT_LINE|PAID_TOTAL|MERCHANT_COUNTRY|COUNTRY_EVIDENCE)\b/i.test(line),
+    )
+    .join("\n");
+  return { hashes: [left.hash, right.hash], details, transcript, currency };
+}
+
+export async function combineDrafts(
+  env: Env,
+  open: BatchDraft[],
+  currency: Currency,
+  reading: PairReading,
+  confirmedTotal?: number,
+): Promise<BatchDraft> {
+  const [first, second] = open;
+  if (!first || !second || open.length !== 2) throw Error("Expected a pair");
+  const a = first.pending,
+    b = second.pending;
   if (
-    !x ||
-    !y ||
-    !a.receiptId ||
-    !b.receiptId ||
     !a.receiptFileId ||
     !b.receiptFileId ||
-    a.receiptId === b.receiptId ||
-    (x.invoiceDigest && y.invoiceDigest && x.invoiceDigest !== y.invoiceDigest) ||
-    (x.paidTotal && y.paidTotal && x.paidTotal !== y.paidTotal)
+    (a.receiptId && a.receiptId !== reading.hashes[0]) ||
+    (b.receiptId && b.receiptId !== reading.hashes[1])
   )
-    throw Error("Conflicting receipts");
-  const paidTotal = x.paidTotal ?? y.paidTotal;
-  if (!paidTotal) throw Error("Missing final charge");
-  const details = {
-    ...x,
-    merchant: x.merchant ?? y.merchant,
-    invoiceDigest: x.invoiceDigest ?? y.invoiceDigest,
-    paidTotal,
-    partial: false,
-    caption: currency,
-  };
+    throw Error("Changed photo");
+  const paidTotal = reading.details.paidTotal ?? confirmedTotal;
+  if (!paidTotal || !Number.isFinite(paidTotal) || paidTotal <= 0) throw Error("Missing final charge");
+  const details = { ...reading.details, paidTotal, partial: false, caption: currency };
   const input = [
-    "Receipt extraction from two sections of one bill.",
-    "Section A",
-    withoutInvoice(a.priorText),
-    "Section B",
-    withoutInvoice(b.priorText),
+    "Receipt extraction from two overlapping views, already aligned into ONE transcript.",
+    reading.transcript,
+    "PAID_TOTAL: " + paidTotal,
     "Confirmed currency: " + currency,
-    "Verified paid total: " + paidTotal,
+    confirmedTotal
+      ? "The user confirmed this final charge."
+      : "The final charge was checked against the printed payment line.",
+    ...open
+      .map((d) => d.pending.receiptDetails?.caption)
+      .filter(Boolean)
+      .map((c) => "User caption: " + c),
   ].join("\n");
   const draft = await parseExpenseText(
     env.COHERE_API_KEY,
@@ -136,6 +192,7 @@ export async function combineDrafts(env: Env, open: BatchDraft[], currency: Curr
   const question = [
     "One receipt · " + formatMoney(paidTotal, currency) + " · " + draft.items[0]!.expense_date,
     ...lines,
+    ...(confirmedTotal ? ["Using the total you provided."] : []),
     "Nothing saved yet. Check the items and total before saving.",
   ].join("\n");
   return {
@@ -143,15 +200,16 @@ export async function combineDrafts(env: Env, open: BatchDraft[], currency: Curr
     label: details.merchant || "Combined receipt",
     pending: {
       ...a,
+      receiptId: reading.hashes[0],
       draft,
       question,
       receiptDetails: details,
       priorText: input,
       saveAgain: false,
       retryRead: undefined,
-      secondPhoto: { fileId: b.receiptFileId, hash: b.receiptId },
+      secondPhoto: { fileId: b.receiptFileId, hash: reading.hashes[1] },
       approval: crypto.randomUUID().slice(0, 16),
-      expiresAt: Math.min(a.expiresAt, b.expiresAt),
+      expiresAt: Date.now() + 30 * 60_000,
     },
   };
 }

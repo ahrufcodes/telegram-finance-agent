@@ -1,6 +1,8 @@
 import { parseCurrency } from "./currency";
 import { standaloneCode } from "./receipt-currency";
-import { combineDrafts, possibleSections } from "./receipt-sections";
+import { formatMoney } from "./format";
+import { prohibitsWrite } from "./parse";
+import { combineDrafts, inspectPair, possibleSections, type PairReading } from "./receipt-sections";
 import { sendMessage, type Buttons, type TelegramUpdate } from "./telegram";
 import type { Currency } from "./types";
 import type { BatchDraft } from "./photo-batches";
@@ -12,6 +14,8 @@ type Choice = {
   currency?: Currency;
   scope?: number[];
   join?: boolean;
+  reading?: PairReading;
+  awaitingTotal?: boolean;
   expiresAt: number;
 };
 export const choiceKey = "photo-currency-choice";
@@ -56,6 +60,130 @@ const asksCurrency = ({ pending: p }: BatchDraft) =>
 
 type Answer = { number: number; quote: string };
 
+const contextFor = (drafts: BatchDraft[]) =>
+  JSON.stringify(drafts.map((d) => [d.messageId, d.number, d.pending.expiresAt, d.pending.approval]));
+const sameScope = (x?: number[], y?: number[]) => !!x && !!y && x.length === y.length && x.every((n) => y.includes(n));
+
+// On an ambiguous follow-up keep the current stage, not the old per-photo
+// questions, as long as the selection still describes these exact drafts.
+export async function pairReminder(store: DurableObjectStorage, open: BatchDraft[]) {
+  const saved = await store.get<Choice>(choiceKey);
+  if (!saved?.join || saved.expiresAt <= Date.now() || saved.context !== contextFor(open) || saved.scope?.length !== 2)
+    return;
+  const pair = saved.scope.map((n) => "#" + n).join(" and ");
+  if (!saved.currency) return "I have " + pair + " together. Send one currency code for both photos.";
+  if (saved.awaitingTotal) return "I have " + pair + " in " + saved.currency + ". What was the final amount paid?";
+  return "I have " + pair + " in " + saved.currency + ". Tap Review as one receipt to check them again.";
+}
+
+// Only prepare evidence. The two drafts remain separate until a preview is
+// requested, and the preview itself is read-only until the owner taps Save.
+export async function suggestPair(env: Env, store: DurableObjectStorage, open: BatchDraft[], album: boolean) {
+  if (
+    open.length !== 2 ||
+    open.some((d) => d.pending.approval || d.pending.retryRead) ||
+    (!album && !possibleSections(open))
+  )
+    return;
+  const context = contextFor(open);
+  const saved = await store.get<Choice>(choiceKey);
+  const active =
+    saved?.context === context && saved.expiresAt > Date.now() && saved.scope?.length === 2 ? saved : undefined;
+  try {
+    const reading = active?.reading ?? (await inspectPair(env, open));
+    const currency = active?.currency ?? reading.currency ?? sharedCurrency(open);
+    const expiresAt = Math.min(...open.map((d) => d.pending.expiresAt));
+    if (expiresAt <= Date.now()) return;
+    await store.put(choiceKey, {
+      context,
+      token: crypto.randomUUID().slice(0, 16),
+      join: true,
+      awaitingTotal: !!currency && !reading.details.paidTotal,
+      currency,
+      scope: open.map((d) => d.number),
+      expiresAt,
+      reading,
+    } satisfies Choice);
+    const total = reading.details.paidTotal;
+    return [
+      "These photos look like one receipt.",
+      total ? "I found one final payment of " + (currency ? formatMoney(total, currency) : String(total)) + "." : "",
+      currency
+        ? total
+          ? "Tap Review as one receipt to check it."
+          : "What was the final amount paid in " + currency + "? Send just the total."
+        : "Which currency did you pay in? Send the code once to preview both photos together.",
+      "Nothing saved yet.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  } catch {
+    // Unsupported or uncertain reads must leave both original drafts intact.
+    return;
+  }
+}
+
+// Interpret conversational follow-ups only within a review that is already
+// scoped to two specific photos. Never let the model approve or write a bill.
+async function pairReply(env: Env, input: string) {
+  if (!input || input.startsWith("/") || input.length > 300 || prohibitsWrite(input)) return;
+  try {
+    const response = await fetch("https://api.cohere.com/v2/chat", {
+      method: "POST",
+      signal: AbortSignal.timeout(8000),
+      headers: { Authorization: "Bearer " + env.COHERE_API_KEY, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: env.COHERE_CHAT_MODEL || "command-a-plus-05-2026",
+        temperature: 0,
+        messages: [
+          {
+            role: "system",
+            content:
+              "The person is reviewing two photos of one bill. Determine if the message supplies one shared currency (currency), refers back to that same pair (same_pair), or is unrelated. Informal answers, corrections and other languages are valid. Return unrelated for separate expenses, distinct currencies, negatives, instructions and questions. For currency copy the exact currency phrase into quote and provide its unambiguous ISO code. Never infer from location. Use empty strings otherwise. Return JSON.",
+          },
+          { role: "user", content: input },
+        ],
+        response_format: {
+          type: "json_object",
+          schema: {
+            type: "object",
+            required: ["pair_reply", "quote", "currency"],
+            properties: {
+              pair_reply: { type: "string", enum: ["currency", "same_pair", "unrelated"] },
+              quote: { type: "string" },
+              currency: { type: "string" },
+            },
+          },
+        },
+      }),
+    });
+    if (!response.ok) return;
+    const data = await response.json<{ message?: { content?: { text?: string }[] } }>();
+    const result = JSON.parse(data.message?.content?.[0]?.text ?? "");
+    if (result.pair_reply === "same_pair") return { currency: undefined };
+    if (
+      result.pair_reply === "currency" &&
+      typeof result.quote === "string" &&
+      result.quote.trim() &&
+      input.includes(result.quote)
+    ) {
+      const currency = parseCurrency(result.currency);
+      const literal = standaloneCode(result.quote);
+      const words = input
+        .normalize("NFKC")
+        .toLowerCase()
+        .split(/[^\p{L}]+/u);
+      if (
+        currency &&
+        (literal ? literal === currency && words.includes(literal.toLowerCase()) : result.quote.trim().length > 3)
+      )
+        return { currency };
+    }
+  } catch {
+    return;
+  }
+}
+
 // true means we replied without authorizing any ledger write.
 export async function currencyChoice(
   env: Env,
@@ -66,9 +194,10 @@ export async function currencyChoice(
   const text = message.text?.trim() ?? "";
   const callback = message.action?.match(/^photo-choice:([a-f0-9-]+):(\d+|all|join|apart)$/);
   const combine = text.match(/^\/combine(?:@\w+)?(?:\s+#?(\d+)\s+#?(\d+))?(?:\s+([a-z]{3}))?$/i);
-  const context = JSON.stringify(open.map((d) => [d.messageId, d.number, d.pending.expiresAt, d.pending.approval]));
+  const context = contextFor(open);
   const stored = await store.get<Choice>(choiceKey);
   const previous = stored && stored.context === context && stored.expiresAt > Date.now() ? stored : undefined;
+  if (stored && !previous) await store.delete(choiceKey);
   const reply = async (line: string, buttons?: Buttons) => {
     await sendMessage(env.TELEGRAM_BOT_TOKEN, message.chat.id, line, { buttons });
     return true as const;
@@ -83,21 +212,57 @@ export async function currencyChoice(
     return reply("Use /combine with the currency code or name two photos, like /combine #1 #2 CAD.");
   const all = open.map((d) => d.number);
   const choice = callback?.[2];
-  const pick = choice
-    ? { scope: /^\d+$/.test(choice) ? [Number(choice)] : all }
-    : combine
+  const totalAnswer =
+    previous?.awaitingTotal && /^\d{1,12}(?:[.,]\d{1,4})?$/.test(text) ? Number(text.replace(",", ".")) : undefined;
+  let pick: { scope?: number[]; currency?: Currency } | undefined = totalAnswer
+    ? { scope: previous?.scope }
+    : choice
       ? {
-          scope: combine[1] ? [Number(combine[1]), Number(combine[2])] : all,
-          currency: standaloneCode(combine[3] ?? "") || undefined,
+          scope: /^\d+$/.test(choice)
+            ? [Number(choice)]
+            : choice === "join" || choice === "apart"
+              ? (previous?.scope ?? all)
+              : all,
         }
-      : selector(text, open);
+      : combine
+        ? {
+            scope: combine[1] ? [Number(combine[1]), Number(combine[2])] : all,
+            currency: standaloneCode(combine[3] ?? "") || undefined,
+          }
+        : selector(text, open);
+  // "Both" still means the selected pair when unrelated drafts are open.
+  if (previous?.join && previous.scope?.length === 2 && pick?.scope?.length === 0) pick.scope = previous.scope;
+  const combined = open.length === 1 && open[0]?.pending.secondPhoto && open[0]?.pending.approval ? open[0] : undefined;
+  if (!pick && (previous?.join || combined)) {
+    const answer = await pairReply(env, text);
+    if (answer) pick = { scope: previous?.scope ?? all, currency: answer.currency };
+  }
+  if (combined && pick && !combine && !choice && (pick.currency || pick.scope)) {
+    const pending = combined.pending;
+    const previewCode = pending.draft.items[0]?.currency;
+    if (pick.currency && previewCode && previewCode !== pick.currency)
+      return reply(
+        "The preview is in " +
+          previewCode +
+          ". To change it, skip that preview in /pending and send the photos again with " +
+          pick.currency +
+          ". Nothing saved.",
+      );
+    return reply(pending.question, [
+      [
+        { text: "Save one receipt", callback_data: "approve-photo:" + pending.approval },
+        { text: "Skip", callback_data: "drop-photo:" + combined.messageId },
+      ],
+    ]);
+  }
   if (!pick) {
-    if (stored && text && !text.startsWith("/")) await store.delete(choiceKey);
+    if (stored && !previous?.join && text && !text.startsWith("/")) await store.delete(choiceKey);
     return;
   }
-  const joining = !!combine || choice === "join" || (previous?.join && !pick.scope);
   const scope = pick.scope ?? previous?.scope;
   const chosen = open.filter((d) => scope?.includes(d.number));
+  const continuingPair = previous?.join && sameScope(previous.scope, scope);
+  const joining = !!combine || choice === "join" || (!!continuingPair && choice !== "apart");
   if (joining && (chosen.length !== 2 || chosen.some((d) => d.pending.approval || d.pending.secondPhoto)))
     return reply("Choose two open photos for a combined preview, like /combine #1 #2 CAD. Check /pending.");
   if (combine?.[3] && !pick.currency) return reply("Please use a three-letter currency code after /combine.");
@@ -105,14 +270,16 @@ export async function currencyChoice(
   // A bare number may itself be an answer to an amount question.
   if (!previous && /^\d+$/.test(text) && !open.every(asksCurrency)) return;
   if (!pick.scope && !previous && open.length === 1) return;
-  const currency =
-    pick.currency ?? (combine?.[1] ? undefined : previous?.currency) ?? (joining ? sharedCurrency(chosen) : undefined);
+  let currency =
+    pick.currency ??
+    ((combine?.[1] || previous?.join) && !continuingPair ? undefined : previous?.currency) ??
+    (joining ? sharedCurrency(chosen) : undefined);
   const save = async (next: Partial<Choice>) => {
     const token = crypto.randomUUID().slice(0, 16);
     await store.put(choiceKey, {
       token,
       context,
-      expiresAt: Math.min(Date.now() + 5 * 60_000, ...open.map((d) => d.pending.expiresAt)),
+      expiresAt: Math.min(next.join ? Infinity : Date.now() + 5 * 60_000, ...open.map((d) => d.pending.expiresAt)),
       ...next,
     } satisfies Choice);
     return (text: string, action: string) => ({ text, callback_data: "photo-choice:" + token + ":" + action });
@@ -127,18 +294,37 @@ export async function currencyChoice(
       buttons,
     );
   }
+  let reading = continuingPair && choice !== "join" ? previous?.reading : undefined;
+  if (joining && !currency && !reading) {
+    // Older drafts may have no usable currency until we see both originals.
+    reading = await inspectPair(env, chosen).catch(() => undefined);
+    currency = reading?.currency;
+  }
   if (!currency) {
-    await save({ scope, join: joining });
+    await save({ scope, join: joining, reading });
     return reply(
-      "Which currency did you pay in for " +
-        chosen.map((d) => "#" + d.number).join(" and ") +
-        "? Send the three-letter code.",
+      joining
+        ? "Which currency did you pay in for this receipt? One code covers both photos."
+        : "Which currency did you pay in for " +
+            chosen.map((d) => "#" + d.number).join(" and ") +
+            "? Send the three-letter code.",
     );
   }
   if (joining) {
+    const retry = await save({ scope, join: true, currency });
     try {
-      const preview = await combineDrafts(env, chosen, currency);
-      if (preview.pending.expiresAt <= Date.now()) throw Error("Expired pair");
+      reading ??= await inspectPair(env, chosen);
+      if (!reading.details.paidTotal && !totalAnswer) {
+        await save({ scope, join: true, currency, reading, awaitingTotal: true });
+        return reply(
+          "I matched both photos and have the currency as " +
+            currency +
+            ". What was the final amount paid? Send just the total to preview the receipt.",
+        );
+      }
+      const preview = await combineDrafts(env, chosen, currency, reading, totalAnswer);
+      if (chosen.some((d) => d.pending.expiresAt <= Date.now()))
+        return reply("That review expired. Please send the two photos together again.");
       await store.transaction(async (tx) => {
         await tx.put("photo-draft:" + preview.messageId, preview);
         await tx.delete("photo-draft:" + chosen[1]!.messageId);
@@ -153,14 +339,21 @@ export async function currencyChoice(
     } catch (error) {
       const reason = error instanceof Error ? error.message : "";
       const issue =
-        reason === "Conflicting receipts"
-          ? "The two photos have conflicting details."
-          : reason === "Missing final charge"
-            ? "I couldn’t find the final amount paid."
-            : reason.startsWith("Cohere vision failed") || reason.startsWith("Expense interpretation failed")
-              ? "The receipt reader is unavailable. Try /combine again shortly."
-              : "I couldn’t verify one paid total from those photos.";
-      return reply(issue + " Nothing saved. Check /pending.");
+        reason === "Identical photos"
+          ? "Both files are the same photo. I need the other section."
+          : reason === "Separate purchases"
+            ? "I see two separate purchases. I kept them separate."
+            : reason === "Unclear overlap"
+              ? "I couldn’t confirm where the two photos overlap."
+              : reason === "Pair too large"
+                ? "The two images are too large to read together. Send them as photos."
+                : reason.startsWith("Cohere vision failed") || reason.startsWith("Expense interpretation failed")
+                  ? "The receipt reader is temporarily unavailable."
+                  : "I couldn’t verify one paid total from the two sections.";
+      return reply(issue + " I kept both photos and " + currency + ". Nothing saved.", [
+        [retry("Review again", "join")],
+        ...(chosen.every(asksCurrency) ? [[retry("Separate receipts", "apart")]] : []),
+      ]);
     }
   }
   if (choice !== "apart" && chosen.length === 2 && open.length === 2 && possibleSections(chosen)) {
