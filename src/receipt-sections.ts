@@ -51,19 +51,25 @@ export function possibleSections(open: BatchDraft[]) {
 export async function combineDrafts(env: Env, open: BatchDraft[], currency: Currency): Promise<BatchDraft> {
   const [first, second] = open;
   if (!first || !second || open.length !== 2) throw Error("Expected a pair");
-  // Old drafts may predate section detection. Only reread the original files
-  // when neither extraction has a usable total, and verify both file hashes.
+  // Reuse successful extractions. Recover missing sections from the same
+  // Telegram file IDs and check any hashes already established on first read.
   let a = first.pending,
     b = second.pending;
-  if (!a.receiptDetails?.paidTotal && !b.receiptDetails?.paidTotal) {
+  const missing = (part: typeof a) => !part.priorText || !part.receiptId;
+  const needsTotal = !a.receiptDetails?.paidTotal && !b.receiptDetails?.paidTotal;
+  if (missing(a) || missing(b) || needsTotal) {
+    const recoverMissing = missing(a) || missing(b);
     const reread = async (part: typeof a) => {
+      if (recoverMissing && !missing(part)) return part;
       if (!part.receiptFileId) throw Error("Missing photo");
       const file = await downloadTelegramFile(env.TELEGRAM_BOT_TOKEN, part.receiptFileId);
-      if (receiptHash(file.bytes) !== part.receiptId) throw Error("Changed photo");
+      const hash = receiptHash(file.bytes);
+      if (part.receiptId && hash !== part.receiptId) throw Error("Changed photo");
       const caption = part.receiptDetails?.caption ?? "";
       const text = await readExpenseFromImage(env.COHERE_API_KEY, file, caption, true);
       return {
         ...part,
+        receiptId: hash,
         receiptDetails: receiptDetails(text, caption),
         priorText: withoutInvoice(text) + "\nUser caption: " + caption,
       };
@@ -142,6 +148,7 @@ export async function combineDrafts(env: Env, open: BatchDraft[], currency: Curr
       receiptDetails: details,
       priorText: input,
       saveAgain: false,
+      retryRead: undefined,
       secondPhoto: { fileId: b.receiptFileId, hash: b.receiptId },
       approval: crypto.randomUUID().slice(0, 16),
       expiresAt: Math.min(a.expiresAt, b.expiresAt),

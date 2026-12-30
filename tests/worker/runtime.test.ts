@@ -565,7 +565,9 @@ it("groups unalbumed bursts, skips duplicates and continues after a failed image
   expect(delivered).toHaveLength(1);
   expect(delivered[0]).toContain("Saved 2 of 4");
   expect(delivered[0]).toContain("duplicates: #2");
-  expect(delivered[0]).toContain("save #3");
+  expect(delivered[0]).toContain("#3");
+  expect(delivered[0]).toContain("Recheck");
+  expect(buttons).toContain("review-photo:10103");
   expect(delivered[0]).toContain("13.00 SAR");
 });
 
@@ -1108,7 +1110,7 @@ describe("shared answers and multi-photo bills",()=>{
       "RECEIPT_SECTION: PARTIAL\nRECEIPT_CURRENCY: UNCLEAR\nPaper 12\nPens 5",
       "RECEIPT_SECTION: PARTIAL\nRECEIPT_CURRENCY: UNCLEAR\nPens 5\nInk 8\nPAID_TOTAL: "+paid
     ];
-    decisions.push(decision({items:[item("Paper",12),item("Pens",5)]}), decision({items:[item("Pens",5),item("Ink",8)]}));
+    // Individual fragments do not go through the complete-purchase parser.
     await queuePhoto(14101,"part-a","","long");
     await queuePhoto(14102,"part-b","","long");
     await drainPhotos();
@@ -1194,7 +1196,7 @@ describe("shared answers and multi-photo bills",()=>{
   });
   it("holds cropped items even when a currency was printed",async()=>{
     visionText="RECEIPT_CURRENCY: CAD\nRECEIPT_SECTION: PARTIAL";
-    decisions.push(decision({items:[item("Soap",7,"CAD")]}),decision({items:[item("Brush",4,"CAD")]}));
+    // No single-purchase model calls should be needed for cropped parts.
     await queuePhoto(14301,"crop");
     await queuePhoto(14302,"crop-2");
     await drainPhotos();
@@ -1234,5 +1236,99 @@ describe("shared answers and multi-photo bills",()=>{
     expect(appends).toBe(2);
     expect(await tap(14513,both)).toContain("out of date");
     expect(appends).toBe(2);
+  });
+});
+
+describe("photo recovery", () => {
+  const first = "RECEIPT_SECTION: PARTIAL\nRECEIPT_CURRENCY: UNCLEAR\nPaint 12\nTape 3";
+  const last = "RECEIPT_SECTION: PARTIAL\nRECEIPT_CURRENCY: UNCLEAR\nTape 3\nBrushes 5\nPAID_TOTAL: 20";
+  const result = () => decision({items:[item("Paint",12),item("Tape",3),item("Brushes",5)]});
+  const button = (prefix:string) => {
+    const found=buttons.find(b=>b.startsWith(prefix));
+    expect(found).toBeTruthy();
+    return found!;
+  };
+  const album = async (start:number,a:string,b:string) => {
+    await queuePhoto(start,a,"","pair-"+start);
+    await queuePhoto(start+1,b,"","pair-"+start);
+    await drainPhotos();
+  };
+  const drafts = async () => runInDurableObject(env.LEDGER.getByName("test-sheet"),async(_,state)=>
+    [...(await state.storage.list<{number:number}>({prefix:"photo-draft:"})).values()].map(d=>d.number).sort());
+
+  it("reuses open photos in reversed order without fresh OCR, extra drafts or charges",async()=>{
+    visionResults=[first,last];
+    await album(15001,"top","bottom");
+    expect(photoPrompts).toHaveLength(0);
+    visionResults=["",""];
+    await album(15003,"bottom","top");
+    expect(delivered.at(-1)).toContain("Already open");
+    expect(delivered.at(-1)).not.toMatch(/#3|#4|resend/i);
+    expect(visionCalls).toBe(2);
+    expect(await drafts()).toEqual([1,2]);
+    expect(await tap(15005,button("pair-photos:"))).toContain("Which currency");
+    expect(await chat(15006,"CAD",result())).toContain("20.00 CAD");
+    expect(appends).toBe(0);
+    const approve=button("approve-photo:");
+    await album(15007,"top","bottom");
+    expect(buttons.filter(b=>b.startsWith("approve-photo:"))).toEqual([approve]);
+    expect(visionCalls).toBe(2);
+    await tap(15009,approve);
+    await drainPhotos();
+    expect(appends).toBe(1);
+    expect(await drafts()).toHaveLength(0);
+  });
+
+  it("recovers both failed reads using the original Telegram files",async()=>{
+    visionResults=["","",last,first];
+    await album(15101,"foot","head");
+    expect(delivered.at(-1)).toContain("Photos kept");
+    expect(delivered.at(-1)).not.toContain("Please resend");
+    expect(await drafts()).toEqual([1,2]);
+    expect(await chat(15103,"/combine CAD",result())).toContain("20.00 CAD");
+    expect(visionCalls).toBe(4);
+    expect(appends).toBe(0);
+    await tap(15104,button("approve-photo:"));
+    await drainPhotos();
+    expect(appends).toBe(1);
+    expect(saved.slice(1).map(r=>r[5])).toEqual([12,3,5]);
+  });
+
+  it("recovers only a missing section even when the other already has the total",async()=>{
+    visionResults=["",last,first];
+    await album(15201,"missing","end");
+    expect(await chat(15203,"/combine CAD",result())).toContain("20.00 CAD");
+    expect(visionCalls).toBe(3);
+    expect(photoPrompts.at(-1)![1]!.content).toContain("Paint 12");
+    expect(appends).toBe(0);
+  });
+
+  it("holds unsuccessful interpretations for explicit rechecks and approval",async()=>{
+    visionResults=[unknownShop,unknownShop,"RECEIPT_CURRENCY: CAD\nPAID_TOTAL: 12\nPaint 12"];
+    decisions.push(decision({intent:"chat",items:[],reply:"unclear"}),incomplete("Trip",9));
+    await album(15301,"paint","trip");
+    expect(delivered.at(-1)).toContain("couldn’t verify");
+    expect(await drafts()).toEqual([1,2]);
+    decisions.push(decision({items:[item("Paint",12,"CAD")]}));
+    await tap(15303,button("review-photo:15301"));
+    await drainPhotos();
+    expect(appends).toBe(0);
+    await tap(15304,button("approve-photo:"));
+    await drainPhotos();
+    expect(appends).toBe(1);
+    expect(await drafts()).toEqual([2]);
+  });
+
+  it("combines only selected drafts and refuses stale shortcuts",async()=>{
+    visionResults=[first,last,first,last];
+    await album(15401,"one","two");
+    const pair=button("pair-photos:");
+    await album(15403,"three","four");
+    expect(await chat(15405,"/combine CAD")).toContain("Choose two");
+    expect(await chat(15406,"/combine #1 #2 CAD",result())).toContain("20.00 CAD");
+    expect(await drafts()).toEqual([1,3,4]);
+    expect(await tap(15407,pair)).toContain("no longer open");
+    expect(await drafts()).toEqual([1,3,4]);
+    expect(appends).toBe(0);
   });
 });

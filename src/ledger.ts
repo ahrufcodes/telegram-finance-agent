@@ -1,6 +1,7 @@
 import { checkInContext } from "./digests";
 import { deliverReminders } from "./reminders";
 import { DurableObject } from "cloudflare:workers";
+import { photoFailureStatus } from "./photo-recovery";
 import { handleMessage } from "./bot";
 import { armPhotoAlarm, enqueuePhoto, processNextPhoto, queueDraftReply, type PhotoRun } from "./photo-batches";
 import { transcribeVoice } from "./transcribe";
@@ -87,6 +88,7 @@ export class ExpenseLedger extends DurableObject<Env> {
       console.error("message processing failed", {
         messageId: message.message_id,
         stage: mutation.started ? "after mutation began" : "before write",
+        operation: run?.source?.stage, status: photoFailureStatus(error),
       });
       if (run) {
         if (run.result.status !== "saved") run.result.status = mutation.started ? "uncertain" : "failed";

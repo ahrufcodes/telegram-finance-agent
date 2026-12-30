@@ -5,6 +5,7 @@ import { reportPeriod, spendingReport } from "./reports";
 import { buildOnDemandDigest, dailyBrief, monthQuery } from "./digests";
 import { convertAmounts, getDailyFx, ratePerUsd, todayInKigali } from "./fx";
 import { formatLogged, formatLoggedMany, formatUpdated } from "./format";
+import { resumePhoto } from "./photo-recovery";
 import type { PhotoRun } from "./photo-batches";
 import { enrichTags } from "./tags";
 import { parseExpenseText } from "./parse";
@@ -66,7 +67,7 @@ export async function handleMessage(
     await saveTurn(storage, key, conversation, image ? "Sent a receipt photo" : input, text);
     await sendMessage(env.TELEGRAM_BOT_TOKEN, chatId, text, { throwOnError: true, ...(buttons && { buttons }), ...(bold?.length && { bold }) });
   };
-  const pendingPhoto = conversation.pending?.receiptId ? conversation.pending : undefined;
+  const pendingPhoto = conversation.pending?.receiptFileId || conversation.pending?.receiptId ? conversation.pending : undefined;
   const recheck = async () => {
     if (pendingPhoto?.secondPhoto && run) {
       run.result.status = "pending";
@@ -84,7 +85,11 @@ export async function handleMessage(
       reviewed = await reviewReceipt(env, pendingPhoto);
     } catch {
       const text = "I couldn’t verify the photo on this pass. Nothing saved. The draft is still open.";
-      if (run) { run.result.status = "pending"; run.result.question = text; }
+      if (run) {
+        run.result.status = "pending";
+        run.result.question = text;
+        run.result.retryRead = true;
+      }
       await reply(text);
       return;
     }
@@ -333,8 +338,17 @@ export async function handleMessage(
   let receiptFileId = separate?.fileId ?? image?.fileId;
   if (image) {
     if (!run) await sendChatAction(env.TELEGRAM_BOT_TOKEN, chatId, "upload_photo");
+    if (run) {
+      if (!input && await resumePhoto(storage,run,image.fileId)) return;
+      run.source = {stage:"download",caption:input};
+    }
     const file = await downloadTelegramFile(env.TELEGRAM_BOT_TOKEN, image.fileId);
     photoHash = receiptHash(file.bytes);
+    if (run?.source) {
+      run.source.hash=photoHash;
+      if (!input && await resumePhoto(storage,run,image.fileId,photoHash)) return;
+      run.source.stage="sheet";
+    }
     rows = await listExpenseRows(env);
     const warning = duplicateWarning(rows, photoHash);
     if (warning && !saveAgain) {
@@ -349,9 +363,15 @@ export async function handleMessage(
       return;
     }
     if (saveAgain) input = input.replace(/^save again[.!]?$/im, "").trim();
+    if (run?.source) { run.source.stage="vision"; run.source.caption=input; }
     const extraction = await readExpenseFromImage(env.COHERE_API_KEY, file, input);
     details = receiptDetails(extraction, input);
     input = `Receipt extraction (may contain errors):\n${withoutInvoice(extraction)}\nUser caption: ${input || "(none)"}`;
+    if (run?.source) {
+      run.source.stage="parser";
+      run.source.extraction=input;
+      run.source.details=details;
+    }
   }
   if (approve) input = "Save the reviewed receipt";
   if (!input) {
@@ -381,7 +401,12 @@ export async function handleMessage(
   const learnedPeople = personalContext ? await storage.get<PeopleMap>(learnedKey) ?? {} : {};
   let knownPeople = personalContext
     ? mergePeopleMaps(await loadPeopleMap(env.KV, env.KNOWN_PEOPLE_JSON), learnedPeople) : {};
-  const decision: ParseResult = separate ? {
+  // A visibly cropped bill is input for a joint review. Asking the parser
+  // to manufacture a complete, separately payable purchase can discard it.
+  const decision: ParseResult = run && image && details?.partial ? {
+    intent:"ask", items:[], edit:null, people:[], clarificationFor:"log",
+    ask:"This looks like part of a longer receipt. For two sections, use /combine with the currency code.",
+  } : separate ? {
     intent: "log", items: separate.items, edit: null, ask: null, people: [],
   } : approve ? { ...pendingPhoto!.draft, continuesReceipt: true } : payment ? {
     intent: "log", items: [{ ...payment.item, trip: tripOn(prefs.trips, payment.item.expense_date!)?.name }],
@@ -548,6 +573,7 @@ export async function handleMessage(
       }
     }
   }
+  if (run?.source) run.source.stage="fx";
   const fx = await getDailyFx(env.KV);
   const missing = decision.items.find(item => item.currency && !ratePerUsd(item.currency, fx));
   if (missing) {

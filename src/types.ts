@@ -116,6 +116,7 @@ export type PendingSession = {
   priorText: string;
   receiptId?: string;
   receiptFileId?: string;
+  retryRead?: boolean;
   secondPhoto?: {fileId: string; hash: string};
   receiptMessageId?: number;
   saveAgain?: boolean;

@@ -1,3 +1,4 @@
+import { parseCurrency } from "./currency";
 import { standaloneCode } from "./receipt-currency";
 import { combineDrafts, possibleSections } from "./receipt-sections";
 import { sendMessage, type Buttons, type TelegramUpdate } from "./telegram";
@@ -48,7 +49,8 @@ function selector(input: string, open: BatchDraft[]) {
 const asksCurrency = ({ pending: p }: BatchDraft) =>
   !p.approval &&
   !p.draft.receiptResolution?.currency &&
-  (p.draft.awaitingCurrencyOnly ||
+  (p.receiptDetails?.partial ||
+    p.draft.awaitingCurrencyOnly ||
     p.draft.receiptResolution?.question === p.question ||
     /\bcurrenc(?:y|ies)\b/i.test(p.question));
 
@@ -63,7 +65,7 @@ export async function currencyChoice(
 ): Promise<Answer[] | true | undefined> {
   const text = message.text?.trim() ?? "";
   const callback = message.action?.match(/^photo-choice:([a-f0-9-]+):(\d+|all|join|apart)$/);
-  const combine = text.match(/^\/combine(?:@\w+)?(?:\s+([a-z]{3}))?$/i);
+  const combine = text.match(/^\/combine(?:@\w+)?(?:\s+#?(\d+)\s+#?(\d+))?(?:\s+([a-z]{3}))?$/i);
   const context = JSON.stringify(open.map((d) => [d.messageId, d.number, d.pending.expiresAt, d.pending.approval]));
   const stored = await store.get<Choice>(choiceKey);
   const previous = stored && stored.context === context && stored.expiresAt > Date.now() ? stored : undefined;
@@ -77,28 +79,34 @@ export async function currencyChoice(
     (message.reply_to_message && open.some((d) => d.messageId === message.reply_to_message?.message_id))
   )
     return;
+  if (!combine && /^\/combine\b/i.test(text))
+    return reply("Use /combine with the currency code or name two photos, like /combine #1 #2 CAD.");
   const all = open.map((d) => d.number);
   const choice = callback?.[2];
   const pick = choice
     ? { scope: /^\d+$/.test(choice) ? [Number(choice)] : all }
     : combine
-      ? { scope: all, currency: standaloneCode(combine[1] ?? "") || undefined }
+      ? {
+          scope: combine[1] ? [Number(combine[1]), Number(combine[2])] : all,
+          currency: standaloneCode(combine[3] ?? "") || undefined,
+        }
       : selector(text, open);
   if (!pick) {
     if (stored && text && !text.startsWith("/")) await store.delete(choiceKey);
     return;
   }
   const joining = !!combine || choice === "join" || (previous?.join && !pick.scope);
-  if (joining && (open.length !== 2 || open.some((d) => d.pending.approval || d.pending.secondPhoto)))
-    return reply("I need two open photos for a combined preview. Check /pending.");
-  if (combine?.[1] && !pick.currency) return reply("Please use a three-letter currency code after /combine.");
+  const scope = pick.scope ?? previous?.scope;
+  const chosen = open.filter((d) => scope?.includes(d.number));
+  if (joining && (chosen.length !== 2 || chosen.some((d) => d.pending.approval || d.pending.secondPhoto)))
+    return reply("Choose two open photos for a combined preview, like /combine #1 #2 CAD. Check /pending.");
+  if (combine?.[3] && !pick.currency) return reply("Please use a three-letter currency code after /combine.");
   if (!joining && !open.some(asksCurrency)) return;
   // A bare number may itself be an answer to an amount question.
   if (!previous && /^\d+$/.test(text) && !open.every(asksCurrency)) return;
   if (!pick.scope && !previous && open.length === 1) return;
-  const scope = pick.scope ?? previous?.scope;
-  const currency = pick.currency ?? previous?.currency ?? (joining ? sharedCurrency(open) : undefined);
-  const chosen = open.filter((d) => scope?.includes(d.number));
+  const currency =
+    pick.currency ?? (combine?.[1] ? undefined : previous?.currency) ?? (joining ? sharedCurrency(chosen) : undefined);
   const save = async (next: Partial<Choice>) => {
     const token = crypto.randomUUID().slice(0, 16);
     await store.put(choiceKey, {
@@ -129,11 +137,11 @@ export async function currencyChoice(
   }
   if (joining) {
     try {
-      const preview = await combineDrafts(env, open, currency);
+      const preview = await combineDrafts(env, chosen, currency);
       if (preview.pending.expiresAt <= Date.now()) throw Error("Expired pair");
       await store.transaction(async (tx) => {
         await tx.put("photo-draft:" + preview.messageId, preview);
-        await tx.delete("photo-draft:" + open[1]!.messageId);
+        await tx.delete("photo-draft:" + chosen[1]!.messageId);
         await tx.delete(choiceKey);
       });
       return reply(preview.pending.question, [
@@ -142,10 +150,17 @@ export async function currencyChoice(
           { text: "Skip", callback_data: "drop-photo:" + preview.messageId },
         ],
       ]);
-    } catch {
-      return reply(
-        "I couldn’t verify one paid total from those photos. Nothing saved. Check /pending or send a clearer photo with the total.",
-      );
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "";
+      const issue =
+        reason === "Conflicting receipts"
+          ? "The two photos have conflicting details."
+          : reason === "Missing final charge"
+            ? "I couldn’t find the final amount paid."
+            : reason.startsWith("Cohere vision failed") || reason.startsWith("Expense interpretation failed")
+              ? "The receipt reader is unavailable. Try /combine again shortly."
+              : "I couldn’t verify one paid total from those photos.";
+      return reply(issue + " Nothing saved. Check /pending.");
     }
   }
   if (choice !== "apart" && chosen.length === 2 && open.length === 2 && possibleSections(chosen)) {
@@ -160,6 +175,13 @@ export async function currencyChoice(
 }
 
 function sharedCurrency(open: BatchDraft[]) {
-  const known = new Set(open.map((d) => d.pending.draft.receiptResolution?.currency).filter(Boolean));
+  const known = new Set(
+    open
+      .map(
+        (d) =>
+          d.pending.draft.receiptResolution?.currency ?? parseCurrency(d.pending.receiptDetails?.printed) ?? undefined,
+      )
+      .filter(Boolean),
+  );
   return known.size === 1 ? [...known][0] : undefined;
 }
