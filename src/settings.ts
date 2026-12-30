@@ -63,6 +63,10 @@ export async function applySettings(
   const active = tripOn(prefs.trips, today);
   let message: string;
   switch (request.action) {
+    case "set_banter":
+      prefs.banter = request.enabled;
+      message = request.enabled ? "Banter is on. I’ll keep it occasional." : "Banter is off. I’ll keep confirmations simple.";
+      break;
     case "show_trip": {
       const trips = prefs.trips.filter(trip => trip.to >= today);
       if (!trips.length) return `Travel mode is off. Purchases default to RWF. ${tripHelp}`;
@@ -110,20 +114,20 @@ export async function applySettings(
 // alert must never cause an already committed expense to be retried.
 export async function budgetAlert(
   env: Env, storage: ConversationStorage, prefs: Preferences, rows: DatedAmount[], changes: ConvertedRow[], fx: FxRates, showRemaining = false,
-): Promise<string> {
+): Promise<{ text: string; warning: boolean }> {
   const day = todayInKigali();
   const budget = prefs.budget;
-  if (!budget || !changes.some(row => row.expenseDate === day)) return "";
+  if (!budget || !changes.some(row => row.expenseDate === day)) return { text: "", warning: false };
   try {
     const updated = changes.map(row => ({ ...row, originalPerUsd: ratePerUsd(row.currencyOriginal, row.fx) }));
     const { level, status } = await budgetProgress(env, budget, [...rows, ...updated], day, fx);
     const previous = budget.alerted?.day === day ? budget.alerted.level : 0;
-    if (level <= previous) return showRemaining ? `\nDaily budget · ${status}` : "";
+    if (level <= previous) return { text: showRemaining ? `\nDaily budget · ${status}` : "", warning: level > 0 };
     budget.alerted = { day, level };
     await storage.put(SETTINGS_KEY, prefs);
     const crossed = level === 100 && previous === 0 ? "80% and 100%" : `${level}%`;
-    return `\nDaily budget · reached ${crossed}. ${status}`;
+    return { text: `\nDaily budget · reached ${crossed}. ${status}`, warning: true };
   } catch {
-    return "\nI couldn't check your daily budget. Try /budget.";
+    return { text: "\nI couldn't check your daily budget. Try /budget.", warning: true };
   }
 }

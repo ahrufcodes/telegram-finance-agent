@@ -1,3 +1,4 @@
+import { fetchRead } from "./read-retry";
 import type { Currency, FxRates } from "./types";
 
 const TZ = "Africa/Kigali";
@@ -43,10 +44,12 @@ export const getDailyFx = async (kv: KVNamespace): Promise<FxRates> => {
   const cacheKey = `fx:v2:${day}`;
   const cached = await kv.get(cacheKey, "json");
   if (cached && typeof cached === "object") {
-    return cached as FxRates;
+    const fx = cached as FxRates;
+    if (fx.fxDate === day && validRate(fx.rwfPerUsd) && validRate(fx.ngnPerUsd) &&
+        fx.rates && typeof fx.rates === "object") return fx;
   }
 
-  const response = await fetch(FX_URL);
+  const response = await fetchRead(FX_URL, {}, 12000);
   if (!response.ok) {
     throw new Error(`FX fetch failed (${response.status})`);
   }

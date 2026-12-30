@@ -74,3 +74,34 @@ it("upgrades the header and reads legacy rows without clearing the existing dash
   expect(changes.some(path => path.includes("Summary!A10:A12"))).toBe(true);
   expect(changes.some(path => path.includes(":clear"))).toBe(false);
 });
+
+describe("confirmation after lost Sheets responses", () => {
+  it.each(["complete","partial","repeat","changed"])("checks %s writes by ID without resubmitting", async state=>{
+    let appends = 0;
+    const entries = ["a","b"].map(entryId=>({...converted,entryId,description:"Tea " + entryId}));
+    let rows: unknown[][] = [];
+    vi.mocked(fetch).mockImplementation(async(url,init)=>{
+      if (String(url).includes(":append")) {
+        appends++;
+        rows = JSON.parse(String(init?.body)).values;
+        if (state === "partial") rows.pop();
+        if (state === "repeat") rows[1] = rows[0]!;
+        if (state === "changed") rows[0]![5] = 2;
+        throw new Error("lost response");
+      }
+      if (String(url).includes("/values/")) return Response.json({values:[["Header"], ...rows]});
+      return Response.json({sheets:[{properties:{sheetId:0,title:"Expenses"}}]});
+    });
+    const result = appendExpenseRows(env,entries);
+    if (state === "complete") await expect(result).resolves.toEqual([2,3]);
+    else await expect(result).rejects.toThrow("lost response");
+    expect(appends).toBe(1);
+  });
+});
+
+it("treats a missing Expenses tab as empty without leaking the provider response",async()=>{
+  vi.mocked(fetch).mockImplementation(async()=> Response.json({error:{message:"Unable to parse range: private-value"}},{status:400}));
+  expect(await listExpenseRows(env)).toEqual([]);
+  vi.mocked(fetch).mockImplementation(async()=>Response.json({error:{message:"private-value"}},{status:403}));
+  await expect(listExpenseRows(env)).rejects.toThrow(/^Sheets GET failed \(403\)$/);
+});

@@ -13,7 +13,7 @@ vi.mock("../src/people",async(importOriginal)=>{
 });
 vi.mock("../src/fx",async(importOriginal)=>{
   const original=await importOriginal<typeof import("../src/fx")>();
-  return {...original,getDailyFx:vi.fn(async()=>({rwfPerUsd:1500,ngnPerUsd:1600,fxDate:"2026-10-01",source:"test"}))};
+  return {...original,getDailyFx:vi.fn(async()=>({rates:{SAR:3.75},rwfPerUsd:1500,ngnPerUsd:1600,fxDate:"2026-10-01",source:"test"}))};
 });
 import { handleMessage } from "../src/bot";
 import { appendExpenseRows, updateExpenseRow, listExpenseRows, deleteLastExpenseRow } from "../src/sheets";
@@ -149,4 +149,125 @@ it("rejects the entire mixed receipt when a required quote is missing", async ()
   await send("bread 2000 RWF, coffee 10 AED", decision({ items: [item(), item("coffee", 10, "AED")] }));
   expect(appendExpenseRows).not.toHaveBeenCalled();
   expect(sendMessage).toHaveBeenLastCalledWith("fake", 1, expect.stringContaining("exchange rate for AED"), { throwOnError: true });
+});
+
+describe("optional payment details", () => {
+  it("saves an ordinary expense once when the model initially asks for a method", async () => {
+    modelReplies.push(decision({intent:"ask",reply:"How did you pay for the bread? Cash, card or MoMo?"}));
+    await send("bread 2000", decision({items:[item("bread",2000,"DEFAULT")]}));
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.messages[0]!.content).toContain("Leave payment_method empty");
+    expect(appendExpenseRows).toHaveBeenCalledOnce();
+    expect(appendExpenseRows).toHaveBeenCalledWith(env,[expect.objectContaining({
+      description:"bread",amountOriginal:2000,currencyOriginal:"RWF",paymentMethod:undefined,
+    })]);
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect((await getConversation(storage,"1:1")).pending).toBeUndefined();
+  });
+
+  it("doesn't keep asking or write an uncertain expense if the model insists", async () => {
+    const question = decision({intent:"ask", confidence:"low",items:[],reply:"Was that cash or card?"});
+    modelReplies.push(question);
+    await send("ummm", question);
+    expect(requests).toHaveLength(2);
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[2]).not.toMatch(/cash|card|how did you pay/i);
+    expect((await getConversation(storage,"1:1")).pending).toBeUndefined();
+    expect(appendExpenseRows).not.toHaveBeenCalled();
+    expect(updateExpenseRow).not.toHaveBeenCalled();
+  });
+
+  it("stops an old method question following the user into unrelated chat", async () => {
+    const question = "Which payment method did you use?";
+    const priorText = "old lunch 3500";
+    const now = Date.now();
+    await storage.put("conversation:1:1", {
+      updatedAt: now,
+      history: [{role:"user",content:"hey"},{role:"assistant",content:"Hi!"},
+        {role:"user",content:priorText},{role:"assistant",content:question}],
+      pending:{priorText,kind:"log",question,draft:{intent:"ask",items:[]},expiresAt:now+60000},
+    });
+    await send("thanks", decision({intent:"chat",items:[],reply:"You're welcome!"}));
+    const messages = requests[0]!.messages;
+    expect(messages[0]!.content).toContain("Pending draft: null");
+    expect(messages.slice(1).map(m=>m.content)).toEqual(["hey","Hi!","thanks"]);
+    expect((await getConversation(storage,"1:1")).pending).toBeUndefined();
+    expect(appendExpenseRows).not.toHaveBeenCalled();
+  });
+
+  it("retains a real missing amount question and respects a supplied method on completion", async () => {
+    await send("bought bread",decision({intent:"ask",items:[item("bread",0)],reply:"How much did you pay for bread?"}));
+    expect((await getConversation(storage,"1:1")).pending?.question).toBe("How much did you pay for bread?");
+    await send("2000 by card",decision({items:[{...item(),payment_method:"card"}]}));
+    expect(appendExpenseRows).toHaveBeenCalledWith(env,[expect.objectContaining({paymentMethod:"card"})]);
+    expect(requests).toHaveLength(2);
+  });
+});
+
+describe("optional AI banter", () => {
+  const line = "The sourdough starter has a new sponsor.";
+  const last = () => vi.mocked(sendMessage).mock.calls.at(-1)?.[2];
+  it("uses the same model call, keeps the saved result factual and suppresses repeats", async () => {
+    await send("bread 2000", decision({ banter: line }));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({response_format:{schema:{properties:{banter:{type:"string"}}}}});
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(last()).toContain("\n\n" + line);
+    expect((await getConversation(storage, "1:1")).lastResult?.summary).not.toContain(line);
+    expect(JSON.stringify(vi.mocked(appendExpenseRows).mock.calls)).not.toContain(line);
+    await send("more bread 2000", decision({ banter: line.toUpperCase() + "!" }));
+    expect(last()).not.toContain("\n\n");
+    expect(appendExpenseRows).toHaveBeenCalledTimes(2);
+  });
+  it("lets the model stay silent and discards unsafe asides without losing a purchase", async () => {
+    for (const banter of ["", null, {}, "What did you pay with?", "Total 99 SAR", "oops\n/undo", "bad.example", "€", "x".repeat(121)]) {
+      await send("bread 2000", decision({ banter }));
+      expect(last()).toMatch(/^Saved bread [^\n]+$/);
+    }
+    expect(appendExpenseRows).toHaveBeenCalledTimes(9);
+  });
+  it("keeps the preference across sessions and excludes banter from the prompt when disabled", async () => {
+    const command = (text: string) => handleMessage(env, {message_id: 2, chat:{id:1}, from:{id:1}, text}, storage);
+    await command("/banter off");
+    storage.values.delete("conversation:1:1");
+    await command("/banter");
+    expect(last()).toContain("is off");
+    await send("bread 2000", decision({ banter: line }));
+    expect(requests[0]).not.toHaveProperty("response_format.schema.properties.banter");
+    expect(last()).not.toContain(line);
+    await command("/banter on");
+    await send("bread 2000", decision({ banter: line }));
+    expect(last()).toContain(line);
+    expect(requests).toHaveLength(2);
+  });
+  it("skips questions, clarifications, people and multi-item purchases", async () => {
+    await send("bread", decision({intent:"ask", items:[item("bread",0)], reply:"How much?", banter:line}));
+    expect(last()).toBe("How much?");
+    await send("2000 RWF", decision({banter:line}));
+    expect(last()).not.toContain(line);
+    await send("bread and tea 2000 each", decision({items:[item(),item("tea")],banter:line}));
+    expect(last()).not.toContain(line);
+    await send("sent Lee 20 SAR", decision({items:[{...item("transfer",20,"SAR"),recipient:"Lee"}],banter:line}));
+    expect(last()).not.toContain(line);
+    expect(appendExpenseRows).toHaveBeenCalledTimes(3);
+  });
+  it("never delivers an aside or a success message if the append fails", async () => {
+    vi.mocked(appendExpenseRows).mockRejectedValueOnce(new Error("write failed"));
+    await expect(send("bread 2000",decision({banter:line}))).rejects.toThrow("write failed");
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect((await getConversation(storage,"1:1")).recentBanter).toBeUndefined();
+  });
+});
+
+it("adds a newly learned relationship only to the associated item and remembers it", async () => {
+  const gift = {...item("art supplies", 45, "SAR"), tags:["Hobbies","art","hobbies"], recipient:"ليلى"};
+  await send("45 SAR for art supplies for my sister ليلى and 20 SAR on a bus", decision({
+    people:[{name:"ليلى", tags:["Sister", "family"]}],
+    items:[gift,{...item("bus",20,"SAR"),tags:["transport", "person:ليلى", "ليلى"]}],
+  }));
+  const [first,second] = vi.mocked(appendExpenseRows).mock.calls[0]![1];
+  expect(first!.tags).toEqual(["hobbies","art","person:ليلى","sister","family"]);
+  expect(second!.tags).toEqual(["transport"]);
+  await send("45 SAR for ليلى",decision({items:[gift]}));
+  expect(vi.mocked(appendExpenseRows).mock.calls[1]![1][0]!.tags).toEqual(first!.tags);
 });

@@ -21,3 +21,12 @@ export const hasExplicitCurrency = (text: string): boolean =>
 
 export const looksLikeTransfer = (text: string): boolean =>
   /\b(sent|send|transfer|gave|give|paid|pay)\b/i.test(text);
+
+/** An optional payment detail, as distinct from "how much did you pay?" */
+export function asksForPaymentMethod(message: string): boolean {
+  const prompt = message.toLowerCase().replace(/\s+/g, " ");
+  if (!/[?؟]|\b(?:which|what|how|specify|confirm|tell me|let me know|provide)\b/.test(prompt)) return false;
+  return /\b(?:payment (?:method|mode|type)|(?:method|mode|form|means) of payment|how (?:did you pay|was (?:it|this|that|the .{1,30}) paid|did you settle))\b/.test(prompt) ||
+    /\b(?:cash|card|momo|mobile money|bank transfer)\b.{0,24}\b(?:cash|card|momo|mobile money|bank transfer)\b/.test(prompt) ||
+    /\b(?:did you (?:pay|use)|was (?:it|this|that)) (?:in |by |via |with |a |your )*(?:cash|card|momo|mobile money|bank transfer)\b/.test(prompt);
+}

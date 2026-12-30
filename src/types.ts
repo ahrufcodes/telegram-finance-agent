@@ -1,3 +1,4 @@
+import type { ReceiptDetails, ReceiptResolution } from "./receipt-currency";
 import type { FinanceRequest } from "./finance";
 import type { Currency } from "./currency";
 export type { Currency } from "./currency";
@@ -19,8 +20,9 @@ export function parsePaymentMethod(value: unknown): PaymentMethod | undefined {
 
 export type Trip = { name: string; currency: Currency; from: string; to: string };
 export type DailyBudget = { amount: number; currency: Currency; alerted?: { day: string; level: number } };
-export type Preferences = { trips: Trip[]; budget?: DailyBudget };
+export type Preferences = { trips: Trip[]; budget?: DailyBudget; banter?: boolean };
 export type SettingAction =
+  | { action: "set_banter"; enabled: boolean }
   | { action: "start_trip"; trip: Trip }
   | { action: "set_budget"; budget: DailyBudget }
   | { action: "show_trip" | "end_trip" | "show_budget" | "clear_budget" };
@@ -43,6 +45,7 @@ export type EditPatch = {
   expense_date: string | null;
 };
 export type ParsedItem = {
+  free?: boolean;
   split?: ExpenseDetails["split"];
   paymentMethod?: PaymentMethod;
   trip?: string;
@@ -74,6 +77,11 @@ export type ParseResult = {
   settings?: SettingAction;
   finance?: FinanceRequest;
   continuesReceipt?: boolean;
+  reviewReceipt?: boolean;
+  receiptResolution?: ReceiptResolution;
+  awaitingCurrencyOnly?: boolean;
+  awaitingPaidTotal?: boolean;
+  totalMismatch?: { printed: number; parsed: number };
   items: ParsedItem[];
   edit: EditPatch | null;
   ask: string | null;
@@ -81,6 +89,7 @@ export type ParseResult = {
   targetRow?: number;
   query?: ExpenseQuery;
   reply?: string;
+  banter?: string;
   clarificationFor?: "log" | "edit" | "query" | "chat";
 };
 export type FxRates = {
@@ -106,6 +115,10 @@ export type PendingSession = {
   kind?: "log" | "edit" | "query" | "chat";
   priorText: string;
   receiptId?: string;
+  receiptFileId?: string;
+  receiptMessageId?: number;
+  approval?: string;
+  receiptDetails?: ReceiptDetails;
   question: string;
   draft: ParseResult;
   expiresAt: number;
@@ -114,6 +127,7 @@ export type Conversation = {
   history: Array<{ role: "user" | "assistant"; content: string }>;
   pending?: PendingSession;
   lastQuery?: ExpenseQuery;
+  recentBanter?: string[];
   reportLinks?: { id: string; query: ExpenseQuery; expires: number; compareFrom?: string; compareTo?: string }[];
   lastResult?: { kind: "query" | "log" | "edit" | "undo"; summary: string };
   lastSavedRows?: number[];

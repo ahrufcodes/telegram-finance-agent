@@ -58,12 +58,12 @@ it("combines thresholds when one purchase exceeds the daily limit and resets the
   const prefs: Preferences = {trips:[],budget:{amount:100,currency:"SAR"}};
   const fx = { fxDate:"2026-12-28",source:"fixture",rwfPerUsd:1500,ngnPerUsd:1600 };
   const change = { ...row({currencyOriginal:"SAR",amountOriginal:102,expenseDate:"2026-12-28"}), fx };
-  expect(await budgetAlert(env, store, prefs, [], [change], fx)).toContain("80% and 100%");
-  expect(await budgetAlert(env, store, await getPreferences(store), [], [change], fx)).toBe("");
+  expect((await budgetAlert(env, store, prefs, [], [change], fx)).text).toContain("80% and 100%");
+  expect((await budgetAlert(env, store, await getPreferences(store), [], [change], fx)).text).toBe("");
   vi.advanceTimersByTime(86400000);
-  expect(await budgetAlert(env, store, prefs, [], [change], fx)).toBe("");
+  expect((await budgetAlert(env, store, prefs, [], [change], fx)).text).toBe("");
   const next = { ...change, expenseDate:"2026-12-29",amountOriginal:80 };
-  expect(await budgetAlert(env, store, prefs, [change], [next], fx)).toContain("20.00 SAR left");
+  expect((await budgetAlert(env, store, prefs, [change], [next], fx)).text).toContain("20.00 SAR left");
 });
 
 it("distinguishes payment currency, method, trip and display currency for totals and lists", () => {

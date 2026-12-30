@@ -9,7 +9,9 @@ export function receiptHash(bytes: ArrayBuffer): string {
 // The first part catches an identical file even with a different caption.
 // A second fingerprint catches a resized upload with the same purchased items.
 export function receiptId(fileHash: string, items: ParsedItem[]): string {
-  const lines = items.map(item => JSON.stringify([
+  // Optional no-charge extras can disappear on a second scan. Compare the
+  // paid items so a different reading of the same offer cannot double-post it.
+  const lines = items.filter(item => !item.free).map(item => JSON.stringify([
     item.expense_date, item.currency, item.amount,
     item.description.toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, " ").trim(),
   ])).sort();

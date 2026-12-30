@@ -27,7 +27,8 @@
   },
   "dependencies": {
     "@cf-wasm/resvg": "^0.5.1",
-    "@expo-google-fonts/inter": "^0.4.3"
+    "@expo-google-fonts/inter": "^0.4.3",
+    "cldr-core": "49.1.0"
   },
   "cloudflare": {
     "bindings": {

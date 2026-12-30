@@ -1,9 +1,11 @@
+import { fetchRead } from "./read-retry";
 type TelegramUser = {
   id: number;
   first_name?: string;
 };
 
 type TelegramChat = {
+  type?: string;
   id: number;
 };
 
@@ -27,6 +29,8 @@ type TelegramDocument = {
 
 type TelegramMessage = {
   message_id: number;
+  media_group_id?: string;
+  reply_to_message?: { message_id: number };
   action?: string;
   chat: TelegramChat;
   from?: TelegramUser;
@@ -57,6 +61,9 @@ type TelegramApiResponse = {
 
 export const BOT_COMMANDS = [
   { command: "start", description: "How to talk to the bot" },
+  { command: "banter", description: "Toggle occasional AI-written asides with on or off" },
+  { command: "recheck", description: "Read an open receipt again before saving" },
+  { command: "pending", description: "Check queued photos and finish or skip individual receipts" },
   { command: "today", description: "Today's spend totals" },
   { command: "trip", description: "Travel dates, trip name and default currency" },
   { command: "budget", description: "Check or set a daily budget" },
@@ -80,6 +87,7 @@ const telegramPost = async (token: string, method: string, body: unknown): Promi
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(method === "sendChatAction" ? 3000 : 15000),
   });
   const json = (await response.json()) as TelegramApiResponse;
   if (!response.ok || !json.ok) {
@@ -170,7 +178,7 @@ export const sendChatAction = async (
   try {
     await telegramPost(token, "sendChatAction", { chat_id: chatId, action });
   } catch (error) {
-    console.error("sendChatAction failed", error);
+    console.warn("Telegram chat action unavailable");
   }
 };
 
@@ -189,8 +197,9 @@ export const downloadTelegramFile = async (
   token: string,
   fileId: string,
 ): Promise<{ bytes: ArrayBuffer; filename: string; mime: string }> => {
-  const fileRes = await fetch(
+  const fileRes = await fetchRead(
     `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`,
+    {}, 15000,
   );
   const fileJson = (await fileRes.json()) as GetFileResponse;
   const filePath = fileJson.result?.file_path;
@@ -198,7 +207,7 @@ export const downloadTelegramFile = async (
     throw new Error(fileJson.description ?? "Could not get Telegram file path");
   }
 
-  const downloadRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+  const downloadRes = await fetchRead(`https://api.telegram.org/file/bot${token}/${filePath}`, {}, 20000);
   if (!downloadRes.ok) {
     throw new Error(`Telegram file download failed (${downloadRes.status})`);
   }

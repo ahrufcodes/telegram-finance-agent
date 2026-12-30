@@ -63,7 +63,7 @@ const transcribeWithCohere = async (
   file: { bytes: ArrayBuffer; filename: string; mime: string },
   endpoint: string,
 ): Promise<string> => {
-  const { form, filename, mime, byteLength } = buildAudioForm(file);
+  const { form, byteLength } = buildAudioForm(file);
   if (byteLength < 200) {
     throw new Error("short_audio");
   }
@@ -75,30 +75,24 @@ const transcribeWithCohere = async (
       Accept: "application/json",
     },
     body: form,
+    signal: AbortSignal.timeout(20000),
   });
 
   const rawBody = await response.text();
   if (!response.ok) {
-    throw new Error(`cohere ${response.status}: ${rawBody.slice(0, 200)}`);
+    throw new Error(`cohere ${response.status}`);
   }
 
   let json: CohereTranscribeResponse = {};
   try {
     json = JSON.parse(rawBody) as CohereTranscribeResponse;
   } catch {
-    throw new Error(`cohere non-json: ${rawBody.slice(0, 120)}`);
+    throw new Error("Invalid transcription response");
   }
 
   const text = extractCohereText(json);
   if (!text) {
-    console.error("cohere empty transcript", {
-      endpoint,
-      filename,
-      mime,
-      byteLength,
-      keys: Object.keys(json),
-      rawBody: rawBody.slice(0, 300),
-    });
+    console.warn("No transcript received");
   }
   return text;
 };
@@ -147,7 +141,7 @@ const transcribeWithWorkersAi = async (
         return altText;
       }
     } catch (error) {
-      console.error(`workers ai ${model} failed`, error);
+      console.error(`workers ai ${model} failed`);
     }
   }
   return "";
@@ -172,7 +166,7 @@ export const transcribeVoice = async (
       }
     } catch (error) {
       lastError = error;
-      console.error("cohere transcribe attempt failed", endpoint, error);
+      console.warn("Transcription attempt failed");
     }
   }
 

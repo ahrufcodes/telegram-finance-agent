@@ -14,18 +14,18 @@ const CATEGORY_ALIASES: Record<string, string> = {
   grocery: "groceries", gift: "gifts", subscription: "subscriptions",
   "artificial intelligence": "ai",
 };
-const categoryName = (name: string): string => CATEGORY_ALIASES[normalized(name)] ?? normalized(name);
-
-const categories = new Set([
-  "food", "groceries", "transport", "airtime", "housing", "rent", "health", "education", "shopping",
-  "gifts", "subscriptions", "utilities", "entertainment", "travel", "transfer", "family", "personal care",
-  "dining", "fees", "business", "insurance", "charity", "clothing", "household", "ai", "other",
-]);
+const categoryName = (name: string): string => {
+  const tag = normalized(name);
+  return Object.hasOwn(CATEGORY_ALIASES, tag) ? CATEGORY_ALIASES[tag]! : tag;
+};
 
 export function expenseGroup(row: SheetExpenseRow, view: ExpenseQuery["view"]): string {
   if (view === "methods") return row.paymentMethod ? paymentLabels[row.paymentMethod] : "Unspecified";
   if (view !== "categories") return row.description;
-  const category = row.tags.map(categoryName).find(tag => categories.has(tag)) ?? "other";
+  // The parser puts the primary category first. A new category should work
+  // immediately, without a code change or double-counting secondary tags.
+  const primary = row.tags[0];
+  const category = primary && !/^person:/i.test(primary) ? categoryName(primary) || "other" : "other";
   return category === "ai" ? "AI" : category[0]!.toUpperCase() + category.slice(1);
 }
 

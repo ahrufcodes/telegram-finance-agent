@@ -1,0 +1,393 @@
+import { routePhotoReply } from "./photo-replies";
+import { formatMoney } from "./format";
+import { getConversation, saveTurn } from "./session";
+import { sendChatAction, sendMessage, type Buttons, type TelegramUpdate } from "./telegram";
+import type { Currency, PendingSession } from "./types";
+
+type Message = NonNullable<TelegramUpdate["message"]>;
+type Photo = {
+  id: number;
+  messageId: number;
+  fileId: string;
+  caption?: string;
+  answer?: { number: number; quote: string; approval?: string };
+};
+export type BatchDraft = { number: number; messageId: number; label: string; pending: PendingSession };
+export type PhotoResult = {
+  number: number;
+  status: "saved" | "duplicate" | "pending" | "failed" | "uncertain";
+  label: string;
+  question?: string;
+  total?: { amount: number; currency: Currency };
+  rows?: number[];
+  alert?: string;
+  approval?: string;
+  region?: string;
+  messageId?: number;
+};
+export type PhotoRun = { result: PhotoResult; pending?: PendingSession };
+type Batch = {
+  group?: string;
+  due: number;
+  photos: Photo[];
+  results: PhotoResult[];
+  offset?: number;
+  summaryFailures?: number;
+};
+const prefix = "photo-batch:";
+const drafts = "photo-draft:";
+const quietMs = 2000;
+const first = async (store: DurableObjectStorage) =>
+  (await store.list<Batch>({ prefix, limit: 1 })).entries().next().value;
+
+// Persist file IDs, never image bytes. Telegram can deliver the next update immediately,
+// even for webhooks configured with just one connection.
+export async function enqueuePhoto(store: DurableObjectStorage, id: number, message: Message, fileId: string) {
+  await store.transaction(async (tx) => {
+    if (await tx.get("update:" + id)) return;
+    const now = Date.now();
+    const group = message.media_group_id;
+    const candidates = await tx.list<Batch>({ prefix, reverse: true, ...(group ? {} : { limit: 1 }) });
+    const existing = [...candidates].find(
+      ([, batch]) =>
+        batch.group === group &&
+        !batch.photos[0]?.answer &&
+        batch.offset === undefined &&
+        batch.photos.length < 10 &&
+        (group || batch.due >= now),
+    );
+    const [key, batch]: [string, Batch] = existing ?? [
+      prefix + String(id).padStart(16, "0"),
+      { group, due: now, photos: [], results: [] },
+    ];
+    batch.photos.push({ id, messageId: message.message_id, fileId, caption: message.caption });
+    batch.photos.sort((a, b) => a.messageId - b.messageId);
+    batch.due = now + quietMs;
+    const alarm = await tx.getAlarm();
+    await tx.put(key, batch);
+    await tx.put("update:" + id, { status: "queued", startedAt: now });
+    if (alarm === null || batch.due < alarm) await tx.setAlarm(batch.due);
+  });
+}
+
+// Reminders and photos share a single alarm. Preserve the earlier deadline, including
+// after a reminder was scheduled, snoozed or deleted.
+export async function armPhotoAlarm(store: DurableObjectStorage) {
+  const queued = await first(store);
+  if (!queued) return;
+  const alarm = await store.getAlarm();
+  if (alarm === null || alarm > queued[1].due) await store.setAlarm(queued[1].due);
+}
+
+export async function openDrafts(store: DurableObjectStorage) {
+  const open: BatchDraft[] = [];
+  for (const [key, draft] of await store.list<BatchDraft>({ prefix: drafts })) {
+    if (draft.pending.expiresAt <= Date.now()) await store.delete(key);
+    else open.push(draft);
+  }
+  return open.sort((a, b) => a.number - b.number);
+}
+
+export const draftKey = (messageId: number) => drafts + messageId;
+
+function photoButtons(results: PhotoResult[]): Buttons {
+  const choices = results.flatMap((r) => {
+    if (r.status === "pending" && r.messageId) {
+      const skip = { text: "Skip #" + r.number, callback_data: "drop-photo:" + r.messageId };
+      return r.approval ? [{ text: "Save #" + r.number, callback_data: "approve-photo:" + r.approval }, skip] : [skip];
+    }
+    return [];
+  });
+  const buttons: Buttons = [];
+  for (let i = 0; i < choices.length; i += 3) buttons.push(choices.slice(i, i + 3));
+  return buttons;
+}
+
+function singleDraft(pending?: PendingSession): BatchDraft | undefined {
+  if (!pending?.receiptId || !pending.receiptMessageId || !pending.receiptFileId) return;
+  const label = pending.receiptDetails?.merchant || pending.draft.items[0]?.description || "";
+  return { number: 1, messageId: pending.receiptMessageId, label, pending };
+}
+
+// A second upload must not overwrite a question from a previous, standalone photo.
+async function keepEarlierPhoto(store: DurableObjectStorage, id: number) {
+  const key = id + ":" + id;
+  const conversation = await getConversation(store, key);
+  const earlier = singleDraft(conversation.pending);
+  if (!earlier) return;
+  const open = await openDrafts(store);
+  earlier.number = (open.at(-1)?.number ?? 0) + 1;
+  delete conversation.pending;
+  await store.transaction(async (tx) => {
+    await tx.put(draftKey(earlier.messageId), earlier);
+    await tx.put("conversation:" + key, conversation);
+  });
+}
+
+async function manageDrafts(env: Env, store: DurableObjectStorage, message: Message, open: BatchDraft[]) {
+  const id = message.chat.id;
+  const key = id + ":" + id;
+  const conversation = await getConversation(store, key);
+  const single = singleDraft(conversation.pending);
+  const drop = message.action?.match(/^drop-photo:(\d+)$/);
+  if (drop) {
+    const messageId = Number(drop[1]);
+    const draft = open.find((d) => d.messageId === messageId);
+    let removed = false;
+    if (draft) removed = await store.delete(draftKey(messageId));
+    else if (single?.messageId === messageId) {
+      delete conversation.pending;
+      conversation.history = [];
+      await store.put("conversation:" + key, conversation);
+      removed = true;
+    }
+    await sendMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      id,
+      removed
+        ? "Skipped that photo. Your saved expenses are unchanged."
+        : "That draft is no longer open. No expenses were changed.",
+    );
+    return;
+  }
+  const batches = [...(await store.list<Batch>({ prefix })).values()];
+  const waiting = batches.reduce((n, batch) => n + batch.photos.length - batch.results.length, 0);
+  const messages: string[] = [];
+  if (waiting) messages.push("Still processing " + waiting + (waiting === 1 ? " receipt." : " receipts."));
+  if (single) open.push(single);
+  const results = open.map(
+    (d): PhotoResult => ({
+      number: d.number,
+      messageId: d.messageId,
+      label: d.label,
+      status: "pending",
+      question: d.pending.question,
+      approval: d.pending.approval,
+    }),
+  );
+  for (const r of results) messages.push("#" + r.number + (r.label ? " · " + r.label : "") + " — " + r.question);
+  if (!messages.length) messages.push("All caught up. No receipts are waiting.");
+  if (results.length) messages.push("Reply to the photo or answer by number. Skip drops only that draft.");
+  await sendMessage(env.TELEGRAM_BOT_TOKEN, id, messages.join("\n"), { buttons: photoButtons(results.slice(0, 30)) });
+}
+
+export async function queueDraftReply(env: Env, store: DurableObjectStorage, id: number, message: Message) {
+  if (!message.text && !/^(?:drop|review|approve)-photo:/.test(message.action ?? "")) return false;
+  const open = await openDrafts(store);
+  if (message.action?.startsWith("drop-photo:") || /^\/pending(?:@\w+)?\s*$/i.test(message.text?.trim() ?? "")) {
+    await manageDrafts(env, store, message, open);
+    return true;
+  }
+  const approval = message.action?.match(/^approve-photo:([a-f0-9-]+)$/)?.[1];
+  const review = message.action?.match(/^review-photo:(\d+)$/)?.[1];
+  const selected = approval ? open.find(d => d.pending.approval === approval)
+    : review ? open.find(d => d.messageId === Number(review)) : undefined;
+  if (!message.text && !selected) return false;
+  if (/^\/cancel(?:@\w+)?(?:\s|$)/i.test(message.text?.trim() ?? "")) {
+    // This runs on the same serialized lane as writes. Finished rows remain intact.
+    const batches = await store.list<Batch>({ prefix });
+    const keys = [...batches.keys(), ...open.map((d) => draftKey(d.messageId))];
+    if (keys.length)
+      await store.transaction(async (tx) => {
+        for (const key of keys) await tx.delete(key);
+        for (const batch of batches.values()) {
+          for (const photo of batch.photos.slice(batch.results.length)) {
+            if (!photo.answer) await tx.put("update:" + photo.id, { status: "done", startedAt: Date.now() });
+          }
+        }
+      });
+    if (!batches.size) return false;
+    const saved = [...batches.values()].flatMap((batch) => batch.results).filter((r) => r.status === "saved").length;
+    const key = message.chat.id + ":" + message.chat.id;
+    const conversation = await getConversation(store, key);
+    delete conversation.pending;
+    delete conversation.editEntry;
+    conversation.history = [];
+    const text =
+      "Stopped processing photos. " +
+      (saved ? "Already saved from this batch: " + saved + "." : "No saved rows were removed.");
+    await saveTurn(store, key, conversation, "/cancel", text);
+    await sendMessage(env.TELEGRAM_BOT_TOKEN, message.chat.id, text);
+    return true;
+  }
+  if (!open.length) return false;
+  const recheck = message.text?.trim().match(/^\/recheck(?:@\w+)?(?:\s+#?(\d+))?$/i);
+  const target = recheck?.[1] ? open.find(d => d.number === Number(recheck[1])) : open.length === 1 ? open[0] : undefined;
+  const answers = selected ? [{ number: selected.number, quote: "/recheck", approval }]
+    : recheck ? (target ? [{ number: target.number, quote: "/recheck" }] : [])
+    : await routePhotoReply(env, message, open).catch(() => {
+    // Leave every draft intact when the router cannot establish a safe match.
+    console.warn("Could not match the reply to a receipt draft");
+    return [];
+  });
+  if (!answers) return false;
+  if (!answers.length) {
+    const list = open.map((d) => "#" + d.number + " " + d.label).join(", ");
+    await sendMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      message.chat.id,
+      "Which photo do you mean? " + list + ". Reply to the photo or include its number with your answer.",
+    );
+    return true;
+  }
+  const photos = answers.map((answer) => {
+    const draft = open.find((d) => d.number === answer.number)!;
+    return { id, messageId: draft.messageId, fileId: draft.pending.receiptFileId!, answer };
+  });
+  await store.transaction(async (tx) => {
+    const due = Date.now() + 250;
+    const alarm = await tx.getAlarm();
+    await tx.put(prefix + String(id).padStart(16, "0"), { photos, results: [], due } satisfies Batch);
+    if (alarm === null || due < alarm) await tx.setAlarm(due);
+  });
+  return true;
+}
+
+export function batchSummary(results: PhotoResult[]) {
+  const saved = results.filter((r) => r.status === "saved");
+  const totals = new Map<Currency, number>();
+  for (const { total } of saved) {
+    if (total) totals.set(total.currency, (totals.get(total.currency) ?? 0) + total.amount);
+  }
+  const lines =
+    results.length === 1
+      ? [saved.length ? "Receipt saved." : "Receipt update"]
+      : [`Saved ${saved.length} of ${results.length} receipts${saved.length > 1 ? " separately" : ""}.`];
+  if (totals.size && saved.length > 1) lines.push([...totals].map(([c, n]) => formatMoney(n, c)).join(" · "));
+  if (saved.length)
+    lines.push(
+      "",
+      ...saved.map(
+        (r) =>
+          `#${r.number}  ${r.label} · ${formatMoney(r.total!.amount, r.total!.currency)}${r.region ? " (" + r.region + ")" : ""}`,
+      ),
+    );
+  const numbers = (status: PhotoResult["status"]) =>
+    results
+      .filter((r) => r.status === status)
+      .map((r) => "#" + r.number)
+      .join(", ");
+  const duplicates = numbers("duplicate"),
+    failed = numbers("failed"),
+    uncertain = numbers("uncertain");
+  if (duplicates) lines.push("", "Skipped possible duplicates: " + duplicates + ".");
+  if (failed) lines.push("Couldn’t save " + failed + ". Please resend only the affected photos.");
+  if (uncertain) lines.push("Check the sheet for " + uncertain + " before resending. I couldn’t confirm the save.");
+  const questions = new Map<string, string[]>();
+  for (const r of results.filter((r) => r.status === "pending")) {
+    const q = r.question!;
+    const group = questions.get(q) ?? [];
+    group.push("#" + r.number + (r.label ? " (" + r.label + ")" : ""));
+    questions.set(q, group);
+  }
+  if (questions.size) {
+    lines.push("", "Still open", ...[...questions].map(([q, refs]) => refs.join(", ") + " — " + q));
+    lines.push("Reply to a photo or answer by number. You can answer several at once.");
+  }
+  const alert = saved.filter((r) => r.alert).at(-1)?.alert;
+  if (alert) lines.push(alert.trim());
+  return lines.join("\n");
+}
+
+async function sendSummary(env: Env, store: DurableObjectStorage, batch: Batch) {
+  const { results } = batch;
+  const id = Number(env.TELEGRAM_ALLOWED_USER_ID);
+  const key = id + ":" + id;
+  const conversation = await getConversation(store, key);
+  const text = batchSummary(results);
+  const rows = results.flatMap((r) => r.rows ?? []);
+  if (rows.length) {
+    conversation.lastSavedRows = rows;
+    conversation.lastResult = { kind: "log", summary: text };
+  }
+  if (!batch.summaryFailures)
+    await saveTurn(store, key, conversation, "Submitted " + results.length + " receipts", text);
+  await sendMessage(env.TELEGRAM_BOT_TOKEN, id, text, {
+    throwOnError: true,
+    buttons: photoButtons(results),
+    bold: [text.split("\n")[0]!, "Still open"],
+  });
+}
+
+export type ProcessPhoto = (message: Message, run?: PhotoRun) => Promise<void>;
+
+// Bound external calls and memory per invocation. Persist a guard before each
+// possible Sheets write. An interrupted alarm must not append the same rows again.
+export async function processNextPhoto(env: Env, store: DurableObjectStorage, process: ProcessPhoto) {
+  const current = await first(store);
+  if (!current) return;
+  const [key, batch] = current;
+  if (batch.due > Date.now()) return;
+  const id = Number(env.TELEGRAM_ALLOWED_USER_ID);
+  if (batch.offset === undefined) {
+    if (!batch.photos[0]?.answer) await keepEarlierPhoto(store, id);
+    batch.offset = (await openDrafts(store)).at(-1)?.number ?? 0;
+  }
+  const multi = batch.photos.length > 1 || Boolean(batch.photos[0]?.answer) || batch.offset > 0;
+  const photo = batch.photos[batch.results.length];
+  if (photo) {
+    const marker = photo.answer ? "answer:" + photo.id + ":" + photo.messageId : "update:" + photo.id;
+    const status = (await store.get<{ status: string }>(marker))?.status;
+    const queued = photo.answer ? !status : status === "queued";
+    const number = photo.answer?.number ?? batch.offset + batch.results.length + 1;
+    const run: PhotoRun = { result: { number, messageId: photo.messageId, status: "failed", label: "" } };
+    if (queued) {
+      if (multi) await sendChatAction(env.TELEGRAM_BOT_TOKEN, id, "typing");
+      await store.put(marker, { status: "processing", startedAt: Date.now() });
+      const base = { message_id: photo.messageId, from: { id }, chat: { id, type: "private" } };
+      if (photo.answer) {
+        const draft = await store.get<BatchDraft>(draftKey(photo.messageId));
+        if (draft && draft.pending.expiresAt > Date.now() && draft.number === number) {
+          run.pending = draft.pending;
+          run.result.label = draft.label;
+          const action = photo.answer.approval ? "approve-photo:" + photo.answer.approval : undefined;
+          await process({ ...base, text: action ? undefined : photo.answer.quote, action }, run);
+        }
+      } else {
+        await process(
+          { ...base, caption: photo.caption, photo: [{ file_id: photo.fileId, width: 1, height: 1 }] },
+          multi ? run : undefined,
+        );
+      }
+    } else {
+      run.result.status = "uncertain";
+      if (!multi)
+        await sendMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          id,
+          "I couldn’t confirm that receipt. Check the sheet before resending.",
+        );
+    }
+    batch.results.push(run.result);
+    batch.due = Date.now() + 250;
+    await store.transaction(async (tx) => {
+      if (run.pending && run.result.status === "pending")
+        await tx.put(draftKey(photo.messageId), {
+          number,
+          messageId: photo.messageId,
+          label: run.result.label,
+          pending: run.pending,
+        } satisfies BatchDraft);
+      else if (photo.answer && run.result.status !== "failed") await tx.delete(draftKey(photo.messageId));
+      await tx.put(marker, { status: "done", startedAt: Date.now() });
+      await tx.put(key, batch);
+    });
+  }
+  if (batch.results.length === batch.photos.length) {
+    if (multi) {
+      try {
+        await sendSummary(env, store, batch);
+      } catch {
+        // Retry delivery only. Never replay a saved purchase or block subsequent batches forever.
+        batch.summaryFailures = (batch.summaryFailures ?? 0) + 1;
+        if (batch.summaryFailures < 4) {
+          batch.due = Date.now() + 1000 * 2 ** batch.summaryFailures;
+          await store.put(key, batch);
+          return;
+        }
+        console.error("Could not deliver receipt summary after retries");
+      }
+    }
+    await store.delete(key);
+  }
+}

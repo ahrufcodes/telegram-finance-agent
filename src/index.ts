@@ -33,16 +33,19 @@ export default {
     const message = update.message;
     if (!message?.from || String(message.from.id) !== env.TELEGRAM_ALLOWED_USER_ID) return new Response("ok");
     if (!Number.isSafeInteger(message.chat?.id)) return new Response("invalid chat", { status: 400 });
+    if (message.chat.id !== message.from.id || (message.chat.type && message.chat.type !== "private")) {
+      return new Response("ok");
+    }
     try {
-      if (await env.KV.get("telegram:menu:v6") !== "ok") {
+      if (await env.KV.get("telegram:menu:v9") !== "ok") {
         await registerBotMenu(env.TELEGRAM_BOT_TOKEN, { url: request.url, secret: env.TELEGRAM_WEBHOOK_SECRET });
-        await env.KV.put("telegram:menu:v6", "ok");
+        await env.KV.put("telegram:menu:v9", "ok");
       }
     } catch { console.error("Could not register bot commands"); }
     await env.LEDGER.getByName(env.GOOGLE_SHEET_ID).process(update);
     return new Response("ok");
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runScheduledDigests(env).catch(error => console.error("scheduled digest failed", error)));
+    ctx.waitUntil(runScheduledDigests(env).catch(() => console.error("Scheduled digest failed")));
   },
 } satisfies ExportedHandler<Env>;

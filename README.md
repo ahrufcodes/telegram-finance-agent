@@ -207,9 +207,19 @@ Check the confirmation before continuing. If the bot reports that a save may hav
 | Stop a reminder | `Stop reminders for Netflix` |
 | Ask for a briefing | `Give me a quick check-in` |
 
+**Recheck a photo.** If the bot asks about an unclear receipt, tap **Recheck photo** or send `/recheck`. For a batch, use `/recheck #2`. The bot checks the original Telegram file and shows a preview before you save. The draft expires after 30 minutes. A fully discounted item can appear at zero when the paid items add up to the receipt total.
+
+**Item tags.** Try `Clay for pottery 40 SAR, then a taxi for 12 SAR`. The AI tags each purchase separately. The first tag is the category used in reports. Other tags help you find the expense without counting it twice. If you say `Lee is my friend`, the bot can attach that relationship to expenses for Lee. It won’t ask you to define every relationship.
+
+**Banter.** An occasional one-liner can appear below a saved text or voice expense. The same AI request that reads the purchase can write the line or leave it blank. The bot keeps it out of the spreadsheet, receipt batches, corrections and budget warnings. Banter starts on. Use `/banter off` for plain confirmations or `/banter on` to bring it back. `/banter` shows your current setting.
+
 **Voice and receipts.** Record a voice note or upload a photo. Add `total only` as a receipt caption to save a single amount. If the bot flags a duplicate and it really is a separate purchase, resend the photo with `save again` on its own caption line.
 
-**Corrections.** Tap **Edit** or **Undo** on a saved expense. For a batch, these buttons target the last item. Undo works only while that item is the latest expense. Use `/cancel` to abandon a draft.
+**Several receipts at once.** Send an album or several photos in quick succession. The bot processes each receipt separately and sends one summary with totals by currency, duplicates and anything that needs an answer. Try `/pending`, reply directly to a photo, write `#3 CAD` or send a voice note. **Skip** drops one open draft. `/cancel` stops queued photos and drops open drafts. It leaves saved rows in place.
+
+**How the bot decides.** Printed currency and your corrections take priority. If a receipt lacks a currency, the AI looks for evidence of the merchant’s location. The bot checks the currency for that country and date using Unicode CLDR data. It asks when the evidence is ambiguous. It also checks the item amounts against the paid total when available. Payment method is optional.
+
+**Corrections.** Tap **Edit** or **Undo** on a saved expense. In a multi-item confirmation these buttons target the last item. Undo works only while that item is the latest expense. For a photo batch, ask the bot to list the entries and tell it which one to correct.
 
 **Reminders.** Tap **In 1 hour** to snooze without moving the regular schedule. **Done** dismisses one occurrence. **Mark paid** logs a renewal on its due date. If you logged it yourself, use **Skip logging**. Stopping a reminder leaves the actual subscription with its provider unchanged.
 
@@ -227,14 +237,17 @@ Check the confirmation before continuing. If the bot reports that a save may hav
 | `/subscriptions` · `/reminders` | List tracked renewals or scheduled reminders |
 | `/undo` | Remove the most recent expense |
 | `/undo_money` | Reverse the last wallet, income, loan or savings message, including all entries in it |
-| `/cancel` | Discard an unfinished request |
+| `/banter` | Show the current setting. Use `/banter on` or `/banter off` to change it |
+| `/recheck` | Reread an open photo and preview the items before saving |
+| `/pending` | See queued receipts and answer or skip open questions |
+| `/cancel` | Drop unfinished requests and stop queued receipts |
 
 ## How the totals work
 
 <details>
 <summary>Currency defaults, conversions, balances, split bills and timing</summary>
 
-- **Currency.** The bot recognizes [166 currency codes](src/currency.ts). A purchase with no stated currency defaults to RWF outside a trip. An active trip supplies its own default. An explicit currency always wins. Include the currency for transfers to people.
+- **Currency.** The bot recognizes [166 currency codes](src/currency.ts). An ordinary text or voice purchase with no stated currency defaults to RWF outside a trip. An active trip supplies its own default. An explicit currency always wins. Include the currency for transfers to people.
 - **Rates.** The sheet keeps the original amount plus RWF, NGN and USD equivalents. Backdated purchases use rates available when logged. Reports in other currencies use the original amount where possible and convert other entries using the daily quote. [Rates by ExchangeRate-API](https://www.exchangerate-api.com/).
 - **Filters.** “Show what I paid in SAR” filters by payment currency. “Show my total in SAR” converts the matching spending. Each row counts once in category totals, even with multiple tags.
 - **Wallets.** Set an opening balance per currency and wallet. Cards and transfers use the bank wallet. Unassigned changes and wallets without starting balances appear separately. A new balance resets that wallet’s starting point. Income, exchanges, loans and savings contributions stay out of expense totals.
@@ -250,7 +263,7 @@ Check the confirmation before continuing. If the bot reports that a save may hav
 | Telegram | Messages, uploaded files, button presses and reports in your bot chat |
 | Cloudflare Worker | Webhook checks, message processing, calculations and chart rendering |
 | Google Sheets | Expense rows, amounts, dates, tags, payment details, original input and receipt fingerprints. Input can include receipt extraction text or a voice transcript |
-| Cloudflare Durable Object | Wallet movements, loans, goals, schedules, preferences, conversation context and update records. The spreadsheet ID selects the ledger |
+| Cloudflare Durable Object | Wallet movements, loans, goals, schedules, preferences, learned relationships, conversation context, queued Telegram file IDs, receipt drafts and update records. The spreadsheet ID selects the ledger |
 | Cloudflare KV | Cached Google access token, exchange rates, setup flags and digest delivery markers |
 | Cohere and Workers AI | Cohere receives messages with relevant conversation history, recent expenses and configured name hints. It can also receive receipt images and audio. Workers AI can receive audio if transcription falls back |
 

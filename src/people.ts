@@ -31,7 +31,7 @@ export const upsertLearnedPeople = async (
       continue;
     }
     const tags = normalizeTags([name, ...entry.tags]);
-    const prev = learned[name] ?? [];
+    const prev = Object.hasOwn(learned, name) ? learned[name]! : [];
     const next = [...new Set([...prev, ...tags])];
     if (next.length !== prev.length || next.some((tag, index) => tag !== prev[index])) {
       learned[name] = next;
@@ -52,7 +52,7 @@ export const mergePeopleMaps = (...maps: PeopleMap[]): PeopleMap => {
       if (!name) {
         continue;
       }
-      out[name] = normalizeTags([...(out[name] ?? []), ...rawTags, name]);
+      out[name] = normalizeTags([...(Object.hasOwn(out, name) ? out[name]! : []), ...rawTags, name]);
     }
   }
   return out;
@@ -60,16 +60,17 @@ export const mergePeopleMaps = (...maps: PeopleMap[]): PeopleMap => {
 
 export const normalizePersonName = (value: string): string =>
   value
-    .trim()
+    .normalize("NFKC")
     .toLowerCase()
-    .replaceAll(/[^a-z0-9\s'-]/g, "")
-    .replaceAll(/\s+/g, " ");
+    .replaceAll(/[^\p{L}\p{M}\p{N}\s'’-]/gu, "")
+    .replaceAll(/\s+/g, " ")
+    .trim();
 
 export const normalizeTags = (tags: string[]): string[] =>
   [
     ...new Set(
       tags
-        .map((tag) => tag.trim().toLowerCase().replaceAll(/\s+/g, " "))
+        .map((tag) => tag.normalize("NFKC").replace(/[,·|]/g, " ").trim().toLowerCase().replaceAll(/\s+/g, " "))
         .filter(Boolean),
     ),
   ];

@@ -1,3 +1,4 @@
+import { asksForPaymentMethod } from "./chitchat";
 import type { Conversation } from "./types";
 
 /** Durable Object storage; unlike KV, follow-up reads are strongly consistent. */
@@ -32,4 +33,20 @@ export async function saveTurn(
   ].slice(-MAX_HISTORY);
   conversation.updatedAt = Date.now();
   await storage.put(`conversation:${key}`, conversation);
+}
+
+/** Retire old optional prompts without writing their drafts as new purchases. */
+export function clearPaymentPrompts(conversation: Conversation, input: string) {
+  const { pending, history } = conversation;
+  if (pending && (pending.kind === "edit" || pending.kind === "query")) return;
+  if (pending && /\b(?:currency|amount|how much|what date)\b/i.test(pending.question)) return;
+  if (pending && asksForPaymentMethod(pending.question)) {
+    // A direct answer still belongs to the original draft (and its receipt).
+    if (/^(?:i (?:paid|used) |it was |paid |by |with |in |via |my |a )*(?:cash|card|momo|mobile money|(?:bank )?transfer|(?:credit|debit) card)[.! ]*$/i.test(input)) return;
+    delete conversation.pending;
+  }
+  conversation.history = history.filter((turn, index) => {
+    const response = turn.role === "user" ? history[index + 1] : turn;
+    return response?.role !== "assistant" || !asksForPaymentMethod(response.content);
+  });
 }

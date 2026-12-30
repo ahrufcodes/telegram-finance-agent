@@ -2,7 +2,15 @@ import { checkInContext } from "./digests";
 import { deliverReminders } from "./reminders";
 import { DurableObject } from "cloudflare:workers";
 import { handleMessage } from "./bot";
-import { sendMessage, type TelegramUpdate } from "./telegram";
+import { armPhotoAlarm, enqueuePhoto, processNextPhoto, queueDraftReply, type PhotoRun } from "./photo-batches";
+import { transcribeVoice } from "./transcribe";
+import {
+  downloadTelegramFile,
+  getMessageImageFileId,
+  sendChatAction,
+  sendMessage,
+  type TelegramUpdate,
+} from "./telegram";
 import { UpdateProcessor } from "./update-processor";
 
 /** All bot writes to a spreadsheet share one coordinator, including retries. */
@@ -14,31 +22,80 @@ export class ExpenseLedger extends DurableObject<Env> {
   }
 
   async alarm() {
-    await this.processor.enqueue(() => deliverReminders(this.env, this.ctx.storage));
+    await this.processor.enqueue(async () => {
+      const store = this.ctx.storage;
+      await deliverReminders(this.env, store);
+      try {
+        await processNextPhoto(this.env, store, (message, run) => this.handle(message, run));
+      } finally {
+        await armPhotoAlarm(store);
+      }
+    });
   }
 
   async process(update: TelegramUpdate): Promise<void> {
     const message = update.message;
-    if (!message?.from || String(message.from.id) !== this.env.TELEGRAM_ALLOWED_USER_ID) return;
+    if (
+      !message?.from ||
+      message.chat.id !== message.from.id ||
+      (message.chat.type && message.chat.type !== "private") ||
+      String(message.from.id) !== this.env.TELEGRAM_ALLOWED_USER_ID
+    )
+      return;
+    const image = getMessageImageFileId(message);
+    if (image) {
+      return this.processor.enqueue(() => enqueuePhoto(this.ctx.storage, update.update_id, message, image.fileId));
+    }
     const outcome = await this.processor.run(update.update_id, async () => {
-      const mutation = { started: false };
       try {
-        await handleMessage(this.env, message, this.ctx.storage, mutation);
-      } catch (error) {
-        console.error("message processing failed", { updateId: update.update_id, error: error instanceof Error ? error.message : "Unknown error" });
-        const reply = mutation.started
-          ? "I couldn't finish confirming that request. It may already be saved. Check the relevant report or ask me to list the entry before sending it again."
-          : "I couldn't finish that request. No expense was changed. Please try again.";
-        await sendMessage(this.env.TELEGRAM_BOT_TOKEN, message.chat.id, reply);
+        await this.handle(message, undefined, update.update_id);
+      } finally {
+        await armPhotoAlarm(this.ctx.storage);
       }
     });
     if (outcome === "uncertain") {
       const key = `interrupted-notice:${update.update_id}`;
-      if (!await this.ctx.storage.get(key)) {
+      if (!(await this.ctx.storage.get(key))) {
         await this.ctx.storage.put(key, true);
-        await sendMessage(this.env.TELEGRAM_BOT_TOKEN, message.chat.id,
-          "An earlier attempt was interrupted. I haven't replayed it because it may already have changed the sheet. Please check the saved entries.");
+        await sendMessage(
+          this.env.TELEGRAM_BOT_TOKEN,
+          message.chat.id,
+          "An earlier attempt was interrupted. I haven't replayed it because it may already have changed the sheet. Please check the saved entries.",
+        );
       }
+    }
+  }
+
+  private async handle(message: NonNullable<TelegramUpdate["message"]>, run?: PhotoRun, updateId?: number) {
+    const mutation = { started: false };
+    try {
+      const voice = message.voice ?? message.audio;
+      if (voice) {
+        await sendChatAction(this.env.TELEGRAM_BOT_TOKEN, message.chat.id, "record_voice");
+        const file = await downloadTelegramFile(this.env.TELEGRAM_BOT_TOKEN, voice.file_id);
+        const transcript = await transcribeVoice(this.env.COHERE_API_KEY, file, this.env.AI);
+        message = { ...message, text: [transcript, message.caption].filter(Boolean).join("\n") };
+      }
+      if (
+        updateId !== undefined &&
+        !(voice && message.text?.startsWith("/")) &&
+        (await queueDraftReply(this.env, this.ctx.storage, updateId, message))
+      )
+        return;
+      await handleMessage(this.env, message, this.ctx.storage, mutation, run);
+    } catch (error) {
+      console.error("message processing failed", {
+        messageId: message.message_id,
+        stage: mutation.started ? "after mutation began" : "before write",
+      });
+      if (run) {
+        if (run.result.status !== "saved") run.result.status = mutation.started ? "uncertain" : "failed";
+        return;
+      }
+      const reply = mutation.started
+        ? "I couldn't finish confirming that request. It may already be saved. Check the relevant report or ask me to list the entry before sending it again."
+        : "I couldn't finish that request. No expense was changed. Please try again.";
+      await sendMessage(this.env.TELEGRAM_BOT_TOKEN, message.chat.id, reply);
     }
   }
 }

@@ -83,7 +83,7 @@ export const ensureSheetLayout = async (env: Env): Promise<void> => {
     await env.KV.put(LAYOUT_KEY, "ok");
   } catch (error) {
     // Styling must never block logging an expense.
-    console.error("ensureSheetLayout failed (continuing without style)", error);
+    console.error("ensureSheetLayout failed (continuing without style)");
   }
 };
 
@@ -141,7 +141,7 @@ export const applySheetStyle = async (token: string, spreadsheetId: string): Pro
   try {
     await upsertSummarySheet(token, spreadsheetId);
   } catch (error) {
-    console.error("upsertSummarySheet failed (Expenses style still applied)", error);
+    console.error("upsertSummarySheet failed (Expenses style still applied)");
   }
 };
 
@@ -774,7 +774,7 @@ const paintTagsColumnSafe = async (
   try {
     await paintTagsColumn(token, spreadsheetId, entries);
   } catch (error) {
-    console.error("paintTagsColumn failed (row still saved)", error);
+    console.error("paintTagsColumn failed (row still saved)");
   }
 };
 
@@ -839,14 +839,26 @@ export const appendExpenseRows = async (
 
   // Let Sheets allocate rows atomically. Append/delete requests are never retried
   // automatically: a failed HTTP response can follow a successful mutation.
-  const appended = await sheetsPost<{ updates?: { updatedRange?: string } }>(
-    token, env.GOOGLE_SHEET_ID,
-    `/values/${encodeURIComponent(`${SHEET_TAB}!A:V`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
-    { values },
-  );
-  const startRow = Number(appended.updates?.updatedRange?.match(/!A(\d+):/)?.[1]);
-  if (!Number.isInteger(startRow) || startRow < 2) throw new Error("Sheets append returned no row location");
-  const rowNumbers = Array.from({ length: rows.length }, (_, index) => startRow + index);
+  let rowNumbers: number[];
+  try {
+    const appended = await sheetsPost<{ updates?: { updatedRange?: string } }>(
+      token, env.GOOGLE_SHEET_ID,
+      '/values/' + encodeURIComponent(SHEET_TAB + '!A:V') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
+      { values },
+    );
+    const range = appended.updates?.updatedRange?.match(/!A(\d+):[A-Z]+(\d+)$/);
+    const start = Number(range?.[1]);
+    if (!range || start < 2 || Number(range[2]) !== start + rows.length - 1) {
+      throw new Error("Sheets append returned an unexpected row range");
+    }
+    rowNumbers = rows.map((_, i) => start + i);
+  } catch (error) {
+    // A timeout or 5xx can follow a successful append. Confirm every generated
+    // entry ID and its financial data, without ever issuing another append.
+    const confirmed = await confirmAppend(env, rows).catch(() => undefined);
+    if (!confirmed) throw error;
+    rowNumbers = confirmed;
+  }
   await paintTagsColumnSafe(
     token,
     env.GOOGLE_SHEET_ID,
@@ -857,6 +869,22 @@ export const appendExpenseRows = async (
   );
   return rowNumbers;
 };
+
+async function confirmAppend(env: Env, submitted: ConvertedRow[]): Promise<number[] | undefined> {
+  const ids = new Set(submitted.map(row => row.entryId));
+  if (ids.size !== submitted.length || submitted.some(row => !row.entryId)) return;
+  const stored = (await listExpenseRows(env)).filter(row => ids.has(row.entryId));
+  if (stored.length !== submitted.length) return;
+  const positions: number[] = [];
+  for (const row of submitted) {
+    const saved = stored.find(entry => entry.entryId === row.entryId);
+    if (!saved || saved.description !== row.description || saved.expenseDate !== row.expenseDate ||
+        saved.currencyOriginal !== row.currencyOriginal || saved.amountOriginal !== row.amountOriginal ||
+        saved.receiptId !== row.receiptId) return;
+    positions.push(saved.rowNumber);
+  }
+  return positions;
+}
 
 export type DeletedExpense = {
   description: string;
@@ -991,7 +1019,7 @@ export const updateExpenseRow = async (
   await paintTagsColumnSafe(token, env.GOOGLE_SHEET_ID, [{ rowNumber, tags: row.tags }]);
 };
 
-export const deleteLastExpenseRow = async (env: Env, expectedId?: string): Promise<DeletedExpense | null> => {
+export const deleteLastExpenseRow = async (env: Env, expectedId?: string, expected?: SheetExpenseRow): Promise<DeletedExpense | null> => {
   const token = await getSheetsAccessToken(env.KV, env.GOOGLE_SERVICE_ACCOUNT_JSON);
   const data = await sheetsGet<ValueRange>(
     token,
@@ -1006,6 +1034,13 @@ export const deleteLastExpenseRow = async (env: Env, expectedId?: string): Promi
 
   const row = values[lastIndex] ?? [];
   if (expectedId && row[18] !== expectedId) return null;
+  if (expected) {
+    const actual = parseSheetRow(row, lastIndex);
+    if (!actual || actual.rowNumber !== expected.rowNumber || actual.entryId !== expected.entryId ||
+        actual.receiptId !== expected.receiptId || actual.description !== expected.description ||
+        actual.expenseDate !== expected.expenseDate || actual.currencyOriginal !== expected.currencyOriginal ||
+        actual.amountOriginal !== expected.amountOriginal || actual.logged !== expected.logged) return null;
+  }
   const removed: DeletedExpense = {
     description: String(row[2] ?? "expense").trim() || "expense",
     amount: String(row[5] ?? "").trim(),
@@ -1267,7 +1302,7 @@ const sheetsFetch = async (
 ): Promise<Response> => {
   const maxAttempts = 4;
   let lastStatus = 0;
-  let lastBody = "";
+
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}${path}`, {
@@ -1285,7 +1320,11 @@ const sheetsFetch = async (
     }
 
     lastStatus = response.status;
-    lastBody = await response.text();
+    if (method === "GET" && response.status === 400) {
+      const failure = await response.json<{error?:{message?:string}}>().catch(() => null);
+      // Preserve the empty-sheet signal without including provider data in logs.
+      if (/Unable to parse range/i.test(failure?.error?.message ?? "")) throw Error("Unable to parse range");
+    } else await response.body?.cancel();
     const retryable = method !== "POST" && RETRYABLE_SHEETS.has(response.status);
     if (!retryable || attempt === maxAttempts) {
       break;
@@ -1296,5 +1335,5 @@ const sheetsFetch = async (
     await sleep(delayMs);
   }
 
-  throw new Error(`Sheets ${method} failed (${lastStatus}): ${lastBody.slice(0, 400)}`);
+  throw new Error(`Sheets ${method} failed (${lastStatus})`);
 };
