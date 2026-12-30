@@ -21,6 +21,7 @@ export class MemoryStorage implements ConversationStorage {
   values = new Map<string, unknown>();
   alarm?: number;
   async setAlarm(time: number) { this.alarm = time; }
+  async delete(key: string) { return this.values.delete(key); }
   async deleteAlarm() { this.alarm = undefined; }
   async list<T>({prefix}: {prefix: string}) {
     const entries = [...this.values.entries()].filter(([key]) => key.startsWith(prefix));

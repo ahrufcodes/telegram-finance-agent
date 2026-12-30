@@ -57,6 +57,7 @@ export const readExpenseFromImage = async (
     "Include any visible payment method (cash, card, mobile money or bank transfer), without card or account numbers.",
     "Include each field below once, on its own plain line, even for total only. Copy visible evidence in its original script.",
     "MERCHANT_NAME: the visible store or merchant name, otherwise UNKNOWN.",
+    "INVOICE_NUMBER: only a clearly labelled unique invoice or receipt number, otherwise UNKNOWN. Omit tax IDs, barcodes, card, bank and authorization numbers. Never repeat the invoice number elsewhere.",
     "PAID_TOTAL: only the final amount actually charged after taxes, fees and discounts in the payment currency. Use digits and a decimal point, no thousands separator. Never use cash tendered, change, amount due, a suggested tip, subtotal, or a converted reference amount. Use UNKNOWN if ambiguous.",
     "RECEIPT_CURRENCY: ISO code only for an explicitly identified payment currency. Use the actual charge over a reference conversion. Never infer from location or caption.",
     "Use NOT_PRINTED if absent, SHARED for a symbol common to multiple currencies ($, ¥, kr, etc.), MULTIPLE for unresolved mixed currencies, UNCLEAR for unreadable or conflicting payment information.",

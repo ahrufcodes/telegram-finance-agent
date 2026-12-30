@@ -1,6 +1,6 @@
 import { formatMoney } from "./format";
 import { parseExpenseText } from "./parse";
-import { receiptDetails } from "./receipt-currency";
+import { withoutInvoice, receiptDetails } from "./receipt-currency";
 import { receiptHash } from "./receipts";
 import { downloadTelegramFile } from "./telegram";
 import type { PendingSession } from "./types";
@@ -15,7 +15,7 @@ export async function reviewReceipt(env: Env, pending: PendingSession): Promise<
   const caption = pending.receiptDetails?.caption ?? "";
   const extraction = await readExpenseFromImage(env.COHERE_API_KEY, file, caption, true);
   const details = receiptDetails(extraction, caption);
-  const input = "Receipt extraction (may contain errors):\n" + extraction + "\nUser caption: " + (caption || "(none)");
+  const input = "Receipt extraction (may contain errors):\n" + withoutInvoice(extraction) + "\nUser caption: " + (caption || "(none)");
   const draft = await parseExpenseText(env.COHERE_API_KEY, input, {}, {
     receipt: true, receiptDetails: details, model: env.COHERE_CHAT_MODEL,
     priorReceipt: pending.draft.receiptResolution,

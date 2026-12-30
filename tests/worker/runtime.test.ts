@@ -10,6 +10,9 @@ let delivered: string[];
 let buttons: string[];
 let highlights: string[];
 let photo: Uint8Array | undefined;
+let matchPrompts: string[];
+let matchReplies: unknown[];
+let loseLinkResponse: boolean;
 let decisions: unknown[];
 let visionCalls: number;
 let visionText: string;
@@ -28,6 +31,7 @@ beforeEach(async()=>{
   });
   buttons = []; highlights = []; photo = undefined;
   visionResults = []; photoPrompts = []; summaryFailures = 0;
+  matchPrompts = []; matchReplies = []; loseLinkResponse = false;
   decisions = []; visionCalls = 0; visionText = "RECEIPT_CURRENCY: SAR\nLunch 50 SAR paid in cash";
   delivered=[]; saved=[["Logged","Date","What","Tags","Paid in","Amount"]]; appends=0; generationFailures=0;
   await env.KV.put("telegram:menu:v9","ok");
@@ -62,7 +66,14 @@ beforeEach(async()=>{
         const ops = JSON.parse(init?.body as string).requests;
         for (const op of ops) {
           if (op.deleteDimension) saved.splice(op.deleteDimension.range.startIndex, 1);
+          if (op.updateCells?.start?.columnIndex === 17) {
+            saved[op.updateCells.start.rowIndex]![17] = op.updateCells.rows[0].values[0].userEnteredValue.stringValue;
+          }
 
+        }
+        if (loseLinkResponse && ops.some((op: any) => op.updateCells?.start?.columnIndex === 17)) {
+          loseLinkResponse = false;
+          throw new Error("lost response");
         }
       }
       if(url.includes(":append")){
@@ -80,6 +91,13 @@ beforeEach(async()=>{
     }
     if (url.endsWith("/audio/transcriptions")) return Response.json({text:"Both are SAR"});
     if(url.includes("api.cohere.com")){
+      const payload = JSON.parse(init?.body as string);
+      if(payload.response_format?.schema?.properties?.receipt_match){
+        matchPrompts.push(payload.messages.at(-1).content);
+        const result=matchReplies.shift() ?? {receipt_match:"different",candidate:0};
+        if (result==="offline") return Response.json({},{status:503});
+        return Response.json({message:{content:[{text:JSON.stringify(result)}]}});
+      }
       if(generationFailures>0){
         generationFailures--;
         return Response.json({message:"No valid response generated. Try updating messages"},{status:422});
@@ -897,4 +915,183 @@ it("reviews only the chosen draft in a batch, with separate approval and no effe
   expect(appends).toBe(1);
   expect(await chat(12505,"/pending")).toContain("Ticket");
   expect(delivered.at(-1)).not.toContain("Pens");
+});
+
+describe("receipt match choices", () => {
+  const check = () => matchReplies.push({receipt_match:"review",candidate:1});
+  const choice = (name:string) => {
+    const value = buttons.find(b => b.startsWith("match:" + name + ":"));
+    expect(value).toBeTruthy();
+    return value!;
+  };
+  const paid = () => decision({items:[item("Pottery",30,"SAR"),item("Glaze",15,"SAR")]});
+  const scan = "MERCHANT_NAME: Lakeside Studio\nRECEIPT_CURRENCY: SAR\nPAID_TOTAL: 45\nINVOICE_NUMBER: LS-222";
+  const manual = async () => {
+    await chat(13000,"Studio class 45 SAR by card",decision({items:[{...item("Lakeside ceramics",45,"SAR"),payment_method:"card"}]}));
+    visionText=scan;
+    decisions.push(paid());
+    check();
+    await sendPhoto(13001,"clay");
+    expect(delivered.at(-1)).toContain("Saved #2");
+    expect(delivered.at(-1)).toContain("45.00 SAR");
+    expect(appends).toBe(1);
+  };
+
+  it("links an itemized purchase to one manual expense without changing its financial fields",async()=>{
+    await manual();
+    const view=choice("view"), attach=choice("attach"), separate=choice("separate");
+    const before=structuredClone(saved[1]!);
+    expect(await tap(13002,view)).toContain("Lakeside ceramics");
+    await tap(13003,attach,2);
+    expect(saved[1]).toEqual(before);
+    expect(await tap(13004,attach)).toContain("unchanged");
+    expect(saved[1]?.[17]).toMatch(/^[a-f0-9]{64}\.[a-f0-9]{64}/);
+    expect(saved[1]?.slice(0,17)).toEqual(before.slice(0,17));
+    expect(saved[1]?.slice(18,22)).toEqual(before.slice(18,22));
+    expect(JSON.stringify(saved)).not.toContain("LS-222");
+    expect(saved[1]).toHaveLength(22);
+    expect(await tap(13006,separate)).toContain("expired");
+    await sendPhoto(13007,"clay");
+    expect(visionCalls).toBe(1);
+    expect(appends).toBe(1);
+    expect(saved).toHaveLength(2);
+  });
+
+  it("verifies a successful link even if the write response is lost", async () => {
+    await manual();
+    loseLinkResponse = true;
+    expect(await tap(13020, choice("attach"))).toContain("unchanged");
+    expect(loseLinkResponse).toBe(false);
+    expect(appends).toBe(1);
+    expect(saved[1]![17]).toBeTruthy();
+  });
+
+  it("remembers owner-confirmed copies until the original changes", async () => {
+    await manual();
+    await tap(13030, choice("same"));
+    await sendPhoto(13031, "clay");
+    expect(delivered.at(-1)).toContain("same purchase as #2");
+    expect(visionCalls).toBe(1);
+    saved.pop();
+    decisions.push(paid());
+    await sendPhoto(13032, "clay");
+    expect(visionCalls).toBe(2);
+    expect(appends).toBe(2);
+  });
+
+  it("preserves explicit repeat intent through a clarification and keeps the bills distinct", async () => {
+    visionText = scan;
+    decisions.push(paid());
+    await sendPhoto(13040,"clay");
+    visionText = "RECEIPT_CURRENCY: UNCLEAR\nPottery 30\nGlaze 15";
+    decisions.push(decision({intent: "ask", items: [], reply: "Which currency?"}));
+    await sendPhoto(13041,"clay","save again");
+    await chat(13042,"Saudi riyals",decision({continues_receipt:"yes", items:paid().items,
+      receipt_evidence:{source:"user_currency",country:"",quote:"Saudi riyals",currency:"SAR",confidence:"high"}}));
+    expect(appends).toBe(2);
+    expect(matchPrompts).toHaveLength(0);
+    expect(saved[1]![17]).not.toEqual(saved[3]![17]);
+    visionText = scan;
+    decisions.push(decision({items:[item("Ceramics lesson",45,"SAR")]}));
+    await sendPhoto(13043,"another");
+    expect(JSON.parse(matchPrompts[0]!).candidates.map((c: {total:number}) => c.total)).toEqual([45,45]);
+  });
+
+  it("saves the approved purchase exactly once without another interpretation",async()=>{
+    await manual();
+    const separate=choice("separate");
+    await Promise.all([tap(13101,separate),tap(13102,separate)]);
+    expect(appends).toBe(2);
+    expect(visionCalls).toBe(1);
+    expect(saved.slice(1).map(r=>r[5])).toEqual([45,30,15]);
+    expect(saved[2]![17]).toEqual(saved[3]![17]);
+    expect(saved[1]![17]).toBe("");
+    expect(await chat(13103,"/pending")).toContain("All caught up");
+  });
+
+  it("keeps the old expense when the owner says it is the same and ignores old buttons",async()=>{
+    await manual();
+    const same=choice("same"), separate=choice("separate");
+    const before=structuredClone(saved);
+    expect(await tap(13201,same)).toContain("Kept entry #2");
+    expect(await tap(13202,separate)).toContain("expired");
+    expect(saved).toEqual(before);
+    expect(await chat(13203,"/pending")).toContain("All caught up");
+  });
+
+  it.each(["edited","deleted","cancelled","expired"])("rejects a %s choice", async reason=>{
+    await manual();
+    const attach=choice("attach");
+    if (reason==="edited") saved[1]![2]="replacement row";
+    if (reason==="deleted") saved.pop();
+    if (reason==="cancelled") await chat(13301,"/cancel");
+    if (reason==="expired") await runInDurableObject(env.LEDGER.getByName("test-sheet"), async (_,state)=>{
+      const [key,value]=[...(await state.storage.list<{expiresAt:number}>({prefix:"receipt-match:"}))][0]!;
+      await state.storage.put(key,{...value,expiresAt:0});
+    });
+    const before=structuredClone(saved);
+    expect(await tap(13302,attach)).toContain("expired");
+    expect(saved).toEqual(before);
+    expect(appends).toBe(1);
+  });
+
+  it("compares a rescan against an entire prior receipt and offers the original",async()=>{
+    visionText=scan;
+    decisions.push(paid(),decision({items:[item("Ceramics class",45,"SAR")]}));
+    await sendPhoto(13401,"original");
+    check();
+    await sendPhoto(13402,"compressed");
+    expect(appends).toBe(1);
+    expect(matchPrompts[0]).toContain('"invoice":"same"');
+    expect(matchPrompts[0]).toContain('"total":45');
+    expect(matchPrompts[0]).toContain('"itemCount":2');
+    expect(matchPrompts[0]).not.toMatch(/LS-222|telegram.org|https:|file_id|Original message|test-sheet/);
+    expect(buttons.some(b=>b.startsWith("match:attach:"))).toBe(false);
+    const view=choice("view");
+    expect(await tap(13403,view)).toContain("Glaze");
+    expect(appends).toBe(1);
+  });
+
+  it("lets the model distinguish otherwise identical purchases with different invoice numbers",async()=>{
+    visionText=scan;
+    decisions.push(paid(),paid());
+    await sendPhoto(13501,"first");
+    visionText=scan.replace("LS-222","LS-223");
+    await sendPhoto(13502,"second");
+    expect(matchPrompts).toHaveLength(1);
+    expect(matchPrompts[0]).toContain('"invoice":"different"');
+    expect(appends).toBe(2);
+  });
+
+  it("holds strong coincidences for review on a matcher outage or a fabricated index",async()=>{
+    await chat(13601,"Class 45 SAR",decision({items:[item("Art lesson",45,"SAR")]}));
+    visionText=scan;
+    for (const [i,result] of ["offline",{receipt_match:"review",candidate:999}].entries()) {
+      matchReplies.push(result);
+      decisions.push(paid());
+      await sendPhoto(13602+i,"trial"+i);
+      expect(delivered.at(-1)).toContain("Possible duplicate");
+      expect(appends).toBe(1);
+    }
+  });
+
+  it("shows a single batch summary with separate decisions for matches and clean receipts",async()=>{
+    await chat(13701,"Class 45 SAR",decision({items:[item("Class",45,"SAR")]}));
+    delivered=[];
+    visionResults=[scan,"MERCHANT_NAME: Market\nRECEIPT_CURRENCY: SAR\nPAID_TOTAL: 7"];
+    decisions.push(paid(),decision({items:[item("Apple",7,"SAR")]}));
+    check();
+    await queuePhoto(13702,"batch-clay");
+    await queuePhoto(13703,"batch-apple");
+    await drainPhotos();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain("Saved 1 of 2");
+    expect(delivered[0]).toContain("Possible duplicates");
+    expect(appends).toBe(2);
+    expect(await chat(13704,"/pending")).toContain("Lakeside Studio");
+    expect(await tap(13705,choice("choose"))).toContain("Saved #2");
+    await tap(13706,choice("same"));
+    expect(await chat(13707,"/pending")).toContain("All caught up");
+    expect(appends).toBe(2);
+  });
 });

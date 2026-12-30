@@ -8,6 +8,7 @@ export interface ConversationStorage {
   list<T>(options: { prefix: string }): Promise<Map<string, T>>;
   setAlarm(time: number): Promise<void>;
   deleteAlarm(): Promise<void>;
+  delete(key: string): Promise<boolean>;
 }
 const MAX_HISTORY = 20;
 const SESSION_MS = 24 * 60 * 60 * 1000;

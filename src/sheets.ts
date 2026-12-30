@@ -1,3 +1,4 @@
+import { entrySnapshot } from "./receipt-matches";
 import { loadPeopleMap } from "./people";
 import { getSheetsAccessToken } from "./google-auth";
 import { HEADERS, parsePaymentMethod, SHEET_TAB, SUMMARY_TAB, type ExpenseDetails } from "./types";
@@ -821,6 +822,36 @@ function expenseCells(row: ConvertedRow, rawText: string) {
     row.paymentMethod ?? "", row.trip ?? "", row.receiptId ?? "", row.entryId ?? "",
     row.split?.count ?? "", row.split?.total ?? "", row.split?.frontedFor ?? "",
   ];
+}
+
+// Attach only after a specific user choice. Verify the row again after any
+// network round trips. Never rewrite the amount, category, notes or entry ID.
+export async function attachToManualEntry(env: Env, expected: SheetExpenseRow, receipt: string) {
+  if (expected.receiptId) return false;
+  await ensureSheetLayout(env);
+  const token = await getSheetsAccessToken(env.KV, env.GOOGLE_SERVICE_ACCOUNT_JSON);
+  const sheetId = await getTabSheetId(token, env.GOOGLE_SHEET_ID, SHEET_TAB);
+  const rowIndex = expected.rowNumber - 1;
+  const requests: object[] = [{
+    updateCells: {
+      start: { sheetId, rowIndex, columnIndex: 17 },
+      rows: [{ values: [{ userEnteredValue: { stringValue: receipt } }] }],
+      fields: "userEnteredValue",
+    },
+  }];
+  const current = (await listExpenseRows(env)).find(row => row.rowNumber === expected.rowNumber);
+  if (!current || entrySnapshot([current]) !== entrySnapshot([expected])) return false;
+  // One atomic update. Resolve a lost response by reading the exact row, never by appending.
+  try {
+    await sheetsPost(token, env.GOOGLE_SHEET_ID, ":batchUpdate", { requests });
+  } catch {
+    const check = (await listExpenseRows(env)).find(row => row.rowNumber === expected.rowNumber);
+    if (!check || check.receiptId !== receipt ||
+        entrySnapshot([{ ...check, receiptId: undefined }]) !== entrySnapshot([expected])) {
+      throw Error("Could not confirm receipt attachment");
+    }
+  }
+  return true;
 }
 
 export const appendExpenseRows = async (

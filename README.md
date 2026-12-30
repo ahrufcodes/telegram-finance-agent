@@ -209,11 +209,19 @@ Check the confirmation before continuing. If the bot reports that a save may hav
 
 **Recheck a photo.** If the bot asks about an unclear receipt, tap **Recheck photo** or send `/recheck`. For a batch, use `/recheck #2`. The bot checks the original Telegram file and shows a preview before you save. The draft expires after 30 minutes. A fully discounted item can appear at zero when the paid items add up to the receipt total.
 
+**Already logged it?** Send the photo. The bot skips an identical file or matching dated, paid items unless merchant or invoice details conflict. To intentionally repeat a skipped purchase, put `save again` on its own caption line.
+
+For less obvious matches, the bot groups items by receipt and checks manually logged expenses too. It sends Cohere up to eight candidate summaries with merchant, date, currency, full bill total, up to ten item descriptions and prices, and whether the invoice numbers agree. The comparison uses a fingerprint for the invoice number. If the model is unavailable, strong matches such as the same date and total still get a review.
+
+- **View original** shows the existing purchase. **Same purchase** keeps it as is and remembers the photo fingerprint while the saved entry is unchanged. **Save separately** records the new receipt once.
+- If a single manual entry has the same total and currency and no receipt, **Link receipt ID** adds a fingerprint to the existing row. The sheet keeps its original amount and categories. The bot does not archive the image.
+- Possible duplicates stay out of spending totals while you decide. Tap **Review** in an album summary or use `/pending` within 30 minutes. `/cancel` clears open requests and leaves saved purchases alone.
+
 **Item tags.** Try `Clay for pottery 40 SAR, then a taxi for 12 SAR`. The AI tags each purchase separately. The first tag is the category used in reports. Other tags help you find the expense without counting it twice. If you say `Lee is my friend`, the bot can attach that relationship to expenses for Lee. It won’t ask you to define every relationship.
 
 **Banter.** An occasional one-liner can appear below a saved text or voice expense. The same AI request that reads the purchase can write the line or leave it blank. The bot keeps it out of the spreadsheet, receipt batches, corrections and budget warnings. Banter starts on. Use `/banter off` for plain confirmations or `/banter on` to bring it back. `/banter` shows your current setting.
 
-**Voice and receipts.** Record a voice note or upload a photo. Add `total only` as a receipt caption to save a single amount. If the bot flags a duplicate and it really is a separate purchase, resend the photo with `save again` on its own caption line.
+**Voice and receipts.** Record a voice note or upload a photo. Add `total only` as a receipt caption to save a single amount.
 
 **Several receipts at once.** Send an album or several photos in quick succession. The bot processes each receipt separately and sends one summary with totals by currency, duplicates and anything that needs an answer. Try `/pending`, reply directly to a photo, write `#3 CAD` or send a voice note. **Skip** drops one open draft. `/cancel` stops queued photos and drops open drafts. It leaves saved rows in place.
 

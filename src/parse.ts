@@ -330,7 +330,7 @@ Use empty arrays/strings, amount 0 and target_row 0 for unused fields. reply is 
 or chat response, never invented totals or a claim that something has already been saved.
 ${context.banter ? banterInstructions : ""}
 Known people (optional hints, not an exhaustive list):\n${formatKnownPeopleForPrompt(knownPeople)}
-Pending draft: ${JSON.stringify(context.conversation?.pending ?? null, (key, value) => key === "receiptFileId" || key === "approval" ? undefined : value)}
+Pending draft: ${JSON.stringify(context.conversation?.pending ?? null, (key, value) => key === "receiptFileId" || key === "invoiceDigest" || key === "approval" ? undefined : value)}
 Previous query: ${JSON.stringify(context.conversation?.lastQuery ?? null)}
 Last verified result: ${JSON.stringify(context.conversation?.lastResult ?? null)}
 Last saved/edited row references: ${JSON.stringify(context.conversation?.lastSavedRows ?? [])}

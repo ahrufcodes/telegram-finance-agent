@@ -1,3 +1,4 @@
+import { matchKey, openMatches, type MatchCard } from "./receipt-matches";
 import { routePhotoReply } from "./photo-replies";
 import { formatMoney } from "./format";
 import { getConversation, saveTurn } from "./session";
@@ -15,7 +16,8 @@ type Photo = {
 export type BatchDraft = { number: number; messageId: number; label: string; pending: PendingSession };
 export type PhotoResult = {
   number: number;
-  status: "saved" | "duplicate" | "pending" | "failed" | "uncertain";
+  match?: MatchCard;
+  status: "match" | "saved" | "duplicate" | "pending" | "failed" | "uncertain";
   label: string;
   question?: string;
   total?: { amount: number; currency: Currency };
@@ -92,6 +94,7 @@ export const draftKey = (messageId: number) => drafts + messageId;
 
 function photoButtons(results: PhotoResult[]): Buttons {
   const choices = results.flatMap((r) => {
+    if (r.match) return [{ text: "Review #" + r.number, callback_data: "match:choose:" + r.match.id }];
     if (r.status === "pending" && r.messageId) {
       const skip = { text: "Skip #" + r.number, callback_data: "drop-photo:" + r.messageId };
       return r.approval ? [{ text: "Save #" + r.number, callback_data: "approve-photo:" + r.approval }, skip] : [skip];
@@ -166,8 +169,17 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
     }),
   );
   for (const r of results) messages.push("#" + r.number + (r.label ? " · " + r.label : "") + " — " + r.question);
+  const matches = await openMatches(store);
+  if (matches.length) {
+    messages.push("Possible duplicates · choose a receipt to review");
+    for (const { card } of matches) {
+      const number = (results.at(-1)?.number ?? 0) + 1;
+      results.push({ number, status: "match", match: card, label: "" });
+      messages.push("#" + number + "  " + card.incoming);
+    }
+  }
   if (!messages.length) messages.push("All caught up. No receipts are waiting.");
-  if (results.length) messages.push("Reply to the photo or answer by number. Skip drops only that draft.");
+  if (results.some(r => r.status === "pending")) messages.push("Reply to the photo or answer by number. Skip drops only that draft.");
   await sendMessage(env.TELEGRAM_BOT_TOKEN, id, messages.join("\n"), { buttons: photoButtons(results.slice(0, 30)) });
 }
 
@@ -186,7 +198,8 @@ export async function queueDraftReply(env: Env, store: DurableObjectStorage, id:
   if (/^\/cancel(?:@\w+)?(?:\s|$)/i.test(message.text?.trim() ?? "")) {
     // This runs on the same serialized lane as writes. Finished rows remain intact.
     const batches = await store.list<Batch>({ prefix });
-    const keys = [...batches.keys(), ...open.map((d) => draftKey(d.messageId))];
+    const matches = await openMatches(store);
+    const keys = [...matches.map(d => matchKey(d.card.id)), ...batches.keys(), ...open.map((d) => draftKey(d.messageId))];
     if (keys.length)
       await store.transaction(async (tx) => {
         for (const key of keys) await tx.delete(key);
@@ -273,6 +286,11 @@ export function batchSummary(results: PhotoResult[]) {
   if (duplicates) lines.push("", "Skipped possible duplicates: " + duplicates + ".");
   if (failed) lines.push("Couldn’t save " + failed + ". Please resend only the affected photos.");
   if (uncertain) lines.push("Check the sheet for " + uncertain + " before resending. I couldn’t confirm the save.");
+  const matches = results.filter(r => r.match);
+  if (matches.length) {
+    lines.push("", "Possible duplicates · not added");
+    for (const r of matches) lines.push("#" + r.number + "  " + r.match!.incoming + "\n    " + r.match!.saved);
+  }
   const questions = new Map<string, string[]>();
   for (const r of results.filter((r) => r.status === "pending")) {
     const q = r.question!;

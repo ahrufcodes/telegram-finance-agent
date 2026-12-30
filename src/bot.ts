@@ -10,12 +10,13 @@ import { enrichTags } from "./tags";
 import { parseExpenseText } from "./parse";
 import { loadPeopleMap, mergePeopleMaps, type PeopleMap } from "./people";
 import { answerExpenseQuery, filterExpenses, queryNeedsExchangeRate } from "./queries";
-import { receiptDetails, type ReceiptDetails } from "./receipt-currency";
+import { withoutInvoice, receiptDetails, type ReceiptDetails } from "./receipt-currency";
 import { reviewReceipt } from "./receipt-review";
-import { duplicateWarning, receiptHash, receiptId } from "./receipts";
+import { confirmedMatch, loadMatch, rememberMatch, matchButtons, matchKey, matchQuestion, originalSummary, proposeMatch, type MatchDraft } from "./receipt-matches";
+import { duplicateWarning, receiptHash, receiptId, receiptIdentity } from "./receipts";
 import { applySettings, budgetAlert, getPreferences, settingsCommand, tripOn } from "./settings";
 import { clearPaymentPrompts, getConversation, saveTurn, type ConversationStorage } from "./session";
-import { appendExpenseRows, deleteLastExpenseRow, listExpenseRows, updateExpenseRow, type SheetExpenseRow } from "./sheets";
+import { attachToManualEntry, appendExpenseRows, deleteLastExpenseRow, listExpenseRows, updateExpenseRow, type SheetExpenseRow } from "./sheets";
 import { downloadTelegramFile, getMessageImageFileId, sendChatAction, sendMessage, sendPhoto, type Buttons, type TelegramUpdate } from "./telegram";
 import { readExpenseFromImage } from "./vision";
 import type { Conversation, ConvertedRow, ExpenseQuery, FxRates, ParseResult, SettingAction } from "./types";
@@ -175,7 +176,7 @@ export async function handleMessage(
       '“Track Netflix $10 monthly on the 5th” → /subscriptions. “Remind me to pay rent every 1st” → /reminders. Times use Kigali.',
       '/chart shows spending by category. /insights compares periods. /undo_money reverses the last wallet, income, loan or savings message.',
       "/banter shows your preference. Use /banter on or /banter off.",
-      "/pending shows unfinished receipts. Answer by number, skip one, or use /recheck to read a photo again.",
+      "/pending shows unfinished receipts and possible duplicates. Answer by number, skip one, or use /recheck to read a photo again.",
       "/month shows spending by category. /undo removes the latest expense. /cancel drops an unfinished request.",
     ].join("\n"));
     return;
@@ -264,8 +265,51 @@ export async function handleMessage(
     await reply(await reminderAction(storage, action));
     return;
   }
+  let rows: SheetExpenseRow[] | undefined;
+  let separate: MatchDraft | undefined;
+  if (action?.startsWith("match:")) {
+    const match = /^match:(choose|view|same|attach|separate):([a-f0-9-]{36})$/.exec(action);
+    rows = await listExpenseRows(env);
+    const found = match && await loadMatch(storage, match[2]!, rows);
+    if (!found) {
+      await reply("That choice has expired or the saved entry changed. No expense was added. Check /pending.");
+      return;
+    }
+    const { draft, original } = found;
+    const target = original[0]!;
+    const key = matchKey(draft.card.id);
+    const choice = match[1];
+    if (choice === "choose") {
+      await reply(matchQuestion(draft.card), undefined, matchButtons(draft.card));
+      return;
+    }
+    if (choice === "view") {
+      await reply(originalSummary(original), undefined, matchButtons(draft.card));
+      return;
+    }
+    if (choice === "same") {
+      await rememberMatch(storage, draft);
+      await storage.delete(key);
+      await reply("Kept entry #" + target.rowNumber + ". No duplicate added.");
+      return;
+    }
+    if (choice === "attach") {
+      if (!draft.card.attach || original.length !== 1 || target.receiptId) {
+        await reply("This entry already has a receipt or the amounts differ. Nothing changed.");
+        return;
+      }
+      mutation.started = true;
+      await storage.delete(key);
+      const attached = await attachToManualEntry(env, target, draft.receipt);
+      if (!attached) { await reply("The entry changed before I could link it. No expense was added."); return; }
+      await reply("Linked the receipt fingerprint to #" + target.rowNumber + ". No photo stored. Your total is unchanged.");
+      return;
+    }
+    separate = draft;
+    input = "Save this receipt as a separate purchase";
+  }
   const payment = action?.startsWith("paid:") ? await pendingPayment(storage, action) : undefined;
-  if (action && !payment && !approve) { await reply("That button is no longer active."); return; }
+  if (action && !payment && !approve && !separate) { await reply("That button is no longer active."); return; }
   if (payment) input = "Confirmed payment for " + payment.item.description;
   if (command === "/undo" || /^undo[.!]?$/i.test(input)) {
     await undo();
@@ -279,9 +323,8 @@ export async function handleMessage(
   const saveAgain = Boolean(image && /^save again[.!]?$/im.test(input));
   if (!image && !run && conversation.pending?.receiptId) input = input.replace(/^#1[\s,:-]+/, "");
   let details: ReceiptDetails | undefined;
-  let photoHash: string | undefined;
-  let receiptFileId = image?.fileId;
-  let rows: SheetExpenseRow[] | undefined;
+  let photoHash = separate ? receiptIdentity(separate.receipt).file : undefined;
+  let receiptFileId = separate?.fileId ?? image?.fileId;
   if (image) {
     if (!run) await sendChatAction(env.TELEGRAM_BOT_TOKEN, chatId, "upload_photo");
     const file = await downloadTelegramFile(env.TELEGRAM_BOT_TOKEN, image.fileId);
@@ -293,10 +336,16 @@ export async function handleMessage(
       await reply(warning);
       return;
     }
+    const confirmed = !saveAgain && await confirmedMatch(storage, rows, photoHash);
+    if (confirmed) {
+      if (run) run.result.status = "duplicate";
+      await reply("You marked this photo as the same purchase as #" + confirmed + ". I skipped it. To log a separate purchase, resend with “save again” on its own caption line.");
+      return;
+    }
     if (saveAgain) input = input.replace(/^save again[.!]?$/im, "").trim();
     const extraction = await readExpenseFromImage(env.COHERE_API_KEY, file, input);
     details = receiptDetails(extraction, input);
-    input = `Receipt extraction (may contain errors):\n${extraction}\nUser caption: ${input || "(none)"}`;
+    input = `Receipt extraction (may contain errors):\n${withoutInvoice(extraction)}\nUser caption: ${input || "(none)"}`;
   }
   if (approve) input = "Save the reviewed receipt";
   if (!input) {
@@ -310,8 +359,8 @@ export async function handleMessage(
     await reply("That renewal is already logged.");
     return;
   }
-  const selected = !image && rows.find(row => row.entryId && row.entryId === conversation.editEntry?.id);
-  if (!image && conversation.editEntry && !selected) {
+  const selected = !image && !separate && rows.find(row => row.entryId && row.entryId === conversation.editEntry?.id);
+  if (!image && !separate && conversation.editEntry && !selected) {
     delete conversation.editEntry;
     await reply("The selected expense is no longer available. Nothing changed.");
     return;
@@ -321,12 +370,14 @@ export async function handleMessage(
   const savedReferences = rows.filter(row => conversation.lastSavedRows?.includes(row.rowNumber));
   const recentRows = [...new Map([...rows.slice(-20), ...references, ...savedReferences, ...(selected ? [selected] : [])].map(row => [row.rowNumber, row])).values()];
   const learnedKey = `people:${message.from!.id}`;
-  clearPaymentPrompts(conversation, input);
-  const personalContext = !run && !image && !conversation.pending?.receiptId && !payment;
+  if (!separate) clearPaymentPrompts(conversation, input);
+  const personalContext = !separate && !run && !image && !conversation.pending?.receiptId && !payment;
   const learnedPeople = personalContext ? await storage.get<PeopleMap>(learnedKey) ?? {} : {};
   let knownPeople = personalContext
     ? mergePeopleMaps(await loadPeopleMap(env.KV, env.KNOWN_PEOPLE_JSON), learnedPeople) : {};
-  const decision: ParseResult = approve ? { ...pendingPhoto!.draft, continuesReceipt: true } : payment ? {
+  const decision: ParseResult = separate ? {
+    intent: "log", items: separate.items, edit: null, ask: null, people: [],
+  } : approve ? { ...pendingPhoto!.draft, continuesReceipt: true } : payment ? {
     intent: "log", items: [{ ...payment.item, trip: tripOn(prefs.trips, payment.item.expense_date!)?.name }],
     edit: null, ask: null, people: [],
   } : await parseExpenseText(env.COHERE_API_KEY, input, knownPeople, {
@@ -377,6 +428,7 @@ export async function handleMessage(
   if (decision.intent === "ask") {
     const question = decision.ask || "What would you like me to do?";
     conversation.pending = {
+      saveAgain: saveAgain || (decision.continuesReceipt && pendingPhoto?.saveAgain),
       priorText: decision.continuesReceipt && conversation.pending ? conversation.pending.priorText : input,
       receiptMessageId: image ? message.message_id : decision.continuesReceipt ? conversation.pending?.receiptMessageId : undefined,
       question, draft: decision, receiptId: photoHash, receiptFileId, receiptDetails: details, expiresAt: Date.now() + 30 * 60 * 1000,
@@ -459,14 +511,24 @@ export async function handleMessage(
     await reply("I couldn't resolve that request. Please say what to log, change, or look up.");
     return;
   }
-  const receipt = photoHash ? receiptId(photoHash, decision.items) : undefined;
-  if (receipt && !saveAgain) {
+  const explicitRepeat = saveAgain || (decision.continuesReceipt && pendingPhoto?.saveAgain);
+  const receipt = separate?.receipt ?? (photoHash ? receiptId(photoHash, decision.items, details, explicitRepeat) : undefined);
+  if (receipt && !separate && !explicitRepeat) {
     const warning = duplicateWarning(rows, receipt);
     if (warning) {
       if (decision.continuesReceipt) delete conversation.pending;
       if (run) run.result.status = "duplicate";
       await reply(warning);
       return;
+    }
+    if (receiptFileId) {
+      const card = await proposeMatch(env, storage, rows, receipt, receiptFileId, decision.items);
+      if (card) {
+        if (decision.continuesReceipt || image) delete conversation.pending;
+        if (run) { run.result.status = "match"; run.result.match = card; }
+        await reply(matchQuestion(card), undefined, matchButtons(card));
+        return;
+      }
     }
   }
   const fx = await getDailyFx(env.KV);
@@ -488,6 +550,8 @@ export async function handleMessage(
     };
   });
   const buttons = expenseButtons(converted.at(-1)!.entryId!, converted.length > 1);
+  // Consume the button before attempting the append, even if its response is lost.
+  if (separate) await storage.delete(matchKey(separate.card.id));
   mutation.started = true;
   conversation.lastSavedRows = await appendExpenseRows(env, converted);
   if (run) {
@@ -498,7 +562,7 @@ export async function handleMessage(
     run.result.total = { amount: converted.reduce((sum, row) => sum + row.amountOriginal, 0), currency: first.currencyOriginal };
   }
   await payment?.complete();
-  if (!conversation.pending?.receiptId || decision.continuesReceipt || image) delete conversation.pending;
+  if (!separate && (!conversation.pending?.receiptId || decision.continuesReceipt || image)) delete conversation.pending;
   const alert = await budgetAlert(env, storage, prefs, rows, converted, fx, true);
   const country = decision.receiptResolution?.country;
   const region = country && new Intl.DisplayNames(["en"], { type: "region" }).of(country);

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import data from "cldr-core/supplemental/currencyData.json";
 import { currencyInText, parseCurrency, type Currency } from "./currency";
 
@@ -7,6 +8,7 @@ const regions: Record<string, Array<Record<string, Period | undefined>>> = data.
 export type ReceiptDetails = {
   paidTotal?: number;
   merchant?: string;
+  invoiceDigest?: string;
   printed: string;
   mark: string;
   location: string;
@@ -35,9 +37,13 @@ export function receiptDetails(extraction: string, caption = ""): ReceiptDetails
     else if (amount.startsWith(printed + " ")) amount = amount.slice(4).trim();
   }
   const merchant = field("MERCHANT_NAME");
+  const invoice = field("INVOICE_NUMBER").normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
+  const invoiceDigest = invoice && !/^(?:none|unknown|n\/?a|unclear|-)$/.test(invoice)
+    ? createHash("sha256").update(invoice).digest("hex") : undefined;
   return {
     paidTotal: /^\d{1,12}(?:\.\d{1,4})?$/.test(amount) && Number(amount) > 0 ? Number(amount) : undefined,
     merchant: merchant && !/^(unknown|none|n\/a)$/i.test(merchant) ? merchant.slice(0, 60) : undefined,
+    invoiceDigest,
     printed,
     mark: field("CURRENCY_MARK"),
     location: field("MERCHANT_LOCATION"),
@@ -45,6 +51,10 @@ export function receiptDetails(extraction: string, caption = ""): ReceiptDetails
     caption,
   };
 }
+
+// Keep the invoice number out of chat prompts, the original message column and drafts.
+export const withoutInvoice = (text: string) =>
+  text.split(/\r?\n/).filter(line => !/^\s*INVOICE_NUMBER:/i.test(line.replace(/\*\*/g, ""))).join("\n");
 
 function localCurrency(country: string, date: string) {
   // Check for multiple legal tenders before filtering by our exchange-rate feed.

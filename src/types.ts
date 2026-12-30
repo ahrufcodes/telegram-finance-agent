@@ -117,6 +117,7 @@ export type PendingSession = {
   receiptId?: string;
   receiptFileId?: string;
   receiptMessageId?: number;
+  saveAgain?: boolean;
   approval?: string;
   receiptDetails?: ReceiptDetails;
   question: string;
