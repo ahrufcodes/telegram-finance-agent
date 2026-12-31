@@ -171,7 +171,7 @@ export async function combineDrafts(
       .map((c) => "User caption: " + c),
   ].join("\n");
   const draft = await parseExpenseText(
-    env.COHERE_API_KEY,
+    env.OPENAI_API_KEY,
     input,
     {},
     {
@@ -179,7 +179,6 @@ export async function combineDrafts(
       combined: true,
       receiptDetails: details,
       priorReceipt: { currency },
-      model: env.COHERE_CHAT_MODEL,
     },
   );
   if (

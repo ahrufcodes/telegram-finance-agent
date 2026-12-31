@@ -2,8 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readExpenseFromImage } from "../src/vision";
 
 const file = (byte: number) => ({ filename: "photo.jpg", mime: "image/jpeg", bytes: new Uint8Array([byte]).buffer });
-const env = { COHERE_API_KEY: "fake-cohere", OPENAI_RECEIPT_API_KEY: "fake-openai" };
-const text = "PAIR_STATUS: OVERLAP\nPAID_TOTAL: 12";
+const env = { OPENAI_API_KEY: "fake-openai" };
 const fields = {
   PAIR_STATUS: "OVERLAP",
   PAYMENT_LINE: "Paid 12",
@@ -30,12 +29,11 @@ const output = message(fields);
 afterEach(() => vi.unstubAllGlobals());
 
 describe("receipt image providers", () => {
-  it("leaves the existing provider active without the dedicated secret", async () => {
-    const mock = vi.fn().mockResolvedValue(Response.json({ message: { content: [{ text }] } }));
+  it("never forwards images when the OpenAI key is absent", async () => {
+    const mock = vi.fn();
     vi.stubGlobal("fetch", mock);
-    expect(await readExpenseFromImage({ COHERE_API_KEY: "fake-cohere" }, file(1))).toBe(text);
-    expect(mock).toHaveBeenCalledOnce();
-    expect(mock.mock.calls[0]?.[0]).toBe("https://api.cohere.com/v2/chat");
+    await expect(readExpenseFromImage({ OPENAI_API_KEY: "" }, file(1))).rejects.toThrow("Missing OpenAI key");
+    expect(mock).not.toHaveBeenCalled();
   });
   it("submits both images to one OpenAI Responses request with storage off", async () => {
     const mock = vi.fn().mockResolvedValue(Response.json({ status: "completed", output }));
@@ -48,7 +46,6 @@ describe("receipt image providers", () => {
     const [url, init] = mock.mock.calls[0]!;
     expect(url).toBe("https://api.openai.com/v1/responses");
     expect(init.headers.Authorization).toBe("Bearer fake-openai");
-    expect(init.body).not.toContain("fake-cohere");
     const body = JSON.parse(init.body);
     expect(body.store).toBe(false);
     expect(body.text.format).toMatchObject({

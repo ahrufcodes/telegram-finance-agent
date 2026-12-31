@@ -62,10 +62,11 @@ export type ExpenseQuery = {
   from: string;
   to: string;
   category: string;
+  alsoMatch?: string[];
   person: string;
   search: string;
   currency: Currency;
-  view: "total" | "list" | "breakdown" | "categories" | "currencies" | "methods" | "insights" | "chart";
+  view: "total" | "list" | "lookup" | "breakdown" | "categories" | "currencies" | "methods" | "insights" | "chart";
   paidIn?: Currency;
   paymentMethod?: PaymentMethod;
   trip?: string;

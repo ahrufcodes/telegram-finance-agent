@@ -12,14 +12,13 @@ globs = ["**/*.ttf"]
 fallthrough = true
 
 [vars]
-COHERE_CHAT_MODEL = "command-a-plus-05-2026"
 DISPLAY_NAME = ""
 KNOWN_PEOPLE_JSON = "{}"
 
 [secrets]
 required = [
   "TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "TELEGRAM_ALLOWED_USER_ID",
-  "GOOGLE_SHEET_ID", "GOOGLE_SERVICE_ACCOUNT_JSON", "COHERE_API_KEY"
+  "GOOGLE_SHEET_ID", "GOOGLE_SERVICE_ACCOUNT_JSON", "OPENAI_API_KEY"
 ]
 
 # Cloudflare provisions a fresh namespace when the template is deployed.
@@ -33,9 +32,6 @@ class_name = "ExpenseLedger"
 [[migrations]]
 tag = "v1-expense-ledger"
 new_sqlite_classes = ["ExpenseLedger"]
-
-[ai]
-binding = "AI"
 
 [triggers]
 crons = ["0 19 * * *"]

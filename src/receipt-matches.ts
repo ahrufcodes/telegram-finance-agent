@@ -1,3 +1,4 @@
+import { structuredDecision } from "./openai";
 import { createHash } from "node:crypto";
 import { formatMoney } from "./format";
 import { duplicateWarning, receiptIdentity } from "./receipts";
@@ -80,7 +81,7 @@ function shortlist(rows: SheetExpenseRow[], incoming: Purchase, invoice?: string
 }
 
 const schema = {
-  type: "object",
+  type: "object", additionalProperties: false,
   required: ["receipt_match", "candidate"],
   properties: { receipt_match: { type: "string", enum: ["review", "different"] }, candidate: { type: "number" } },
 };
@@ -107,34 +108,21 @@ function compact(purchase: Purchase) {
 
 async function compare(env: Env, incoming: Purchase, candidates: Candidate[]): Promise<Candidate | undefined> {
   try {
-    const response = await fetch("https://api.cohere.com/v2/chat", {
-      method: "POST",
-      signal: AbortSignal.timeout(8000),
-      headers: { Authorization: "Bearer " + env.COHERE_API_KEY, "content-type": "application/json" },
-      body: JSON.stringify({
-        model: env.COHERE_CHAT_MODEL || "command-a-plus-05-2026",
-        temperature: 0,
-        messages: [
-          { role: "system", content: instructions },
-          {
-            role: "user",
-            content: JSON.stringify({
-              incoming: compact(incoming),
-              candidates: candidates.map((c, i) => ({
-                candidate: i + 1,
-                invoice: c.invoice,
-                source: c.rows[0]!.receiptId ? "receipt" : "manual",
-                ...compact(c.purchase),
-              })),
-            }),
-          },
-        ],
-        response_format: { type: "json_object", schema },
-      }),
-    });
-    if (!response.ok) throw Error("Matcher unavailable");
-    const body = await response.json<{ message?: { content?: { text?: string }[] } }>();
-    const output = JSON.parse(body.message?.content?.[0]?.text ?? "") as { receipt_match: string; candidate: number };
+    const output = await structuredDecision(env.OPENAI_API_KEY, "duplicate_review", [
+      { role: "system", content: instructions },
+      {
+        role: "user",
+        content: JSON.stringify({
+          incoming: compact(incoming),
+          candidates: candidates.map((c, i) => ({
+            candidate: i + 1,
+            invoice: c.invoice,
+            source: c.rows[0]!.receiptId ? "receipt" : "manual",
+            ...compact(c.purchase),
+          })),
+        }),
+      },
+    ], schema, AbortSignal.timeout(10000)) as { receipt_match: string; candidate: number };
     if (output.receipt_match === "different" && output.candidate === 0) return;
     if (
       output.receipt_match === "review" &&

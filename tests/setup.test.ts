@@ -56,7 +56,7 @@ beforeEach(() => {
   const code = read("private/setup.env").match(/PAIRING_CODE=([a-f0-9]+)/)?.[1];
   expect(init.stdout).toContain("/start " + code);
   write("private/setup.env", [
-    "TELEGRAM_BOT_TOKEN=1:dummy_token", "COHERE_API_KEY=dummy_provider",
+    "TELEGRAM_BOT_TOKEN=1:dummy_token", "OPENAI_API_KEY=dummy_provider",
     "GOOGLE_SHEET_ID=sampleSheet", "KV_NAMESPACE_ID=" + "f".repeat(32), "PAIRING_CODE=" + code,
   ].join("\n"));
   write("sample key.json", JSON.stringify({ type:"service_account", client_email:"fixture", private_key:"dummy_key\n" }));

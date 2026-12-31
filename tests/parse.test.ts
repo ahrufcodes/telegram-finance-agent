@@ -1,3 +1,4 @@
+import { modelReply, completion } from "./openai-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isChitchat, hasExplicitCurrency } from "../src/chitchat";
 import { normalizeDecision, parseExpenseText, PARSE_SCHEMA, matchesParseSchema } from "../src/parse";
@@ -7,7 +8,7 @@ import { item, decision, row, MemoryStorage } from "./fixtures";
 afterEach(() => vi.unstubAllGlobals());
 const context = { recentRows: [row()] };
 const model = (reply: unknown) => {
-  const fetch = vi.fn(async (_url: RequestInfo | URL, _options?: RequestInit) => Response.json({ message: { content: [{ text: JSON.stringify(reply) }] } }));
+  const fetch = vi.fn(async (_url: RequestInfo | URL, _options?: RequestInit) => modelReply(reply, JSON.parse(String(_options?.body)).text.format));
   vi.stubGlobal("fetch", fetch); return fetch;
 };
 
@@ -71,7 +72,7 @@ describe("language interpretation", () => {
     const fetch = model(decision());
     await parseExpenseText("fake","I paid 2000 RWF for it",{}, {conversation});
     const payload = JSON.parse(fetch.mock.calls[0]![1]!.body as string);
-    expect(payload.messages.slice(1)).toEqual([
+    expect(payload.input.slice(1)).toEqual([
       {role:"user",content:"I bought bread"}, {role:"assistant",content:"How much was the bread?"},
       {role:"user",content:"I paid 2000 RWF for it"},
     ]);
@@ -89,62 +90,50 @@ it("does not override a semantic category because of a keyword inside a product 
   expect(result.items[0]?.tags).not.toContain("food");
 });
 
-describe("Cohere generation failures", () => {
-  const generationFailure = () => Response.json(
-    { message: "No valid response generated. Try updating messages" }, { status: 422 },
-  );
-  it("recovers the AI spending query after a transient structured-output failure", async () => {
+describe("OpenAI expense interpretation", () => {
+  it("retries a transient failure with the same read-only request and deadline", async () => {
     const query = { ...decision().query, from: "2026-10-01", to: "2026-10-31", category: "ai" };
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(generationFailure())
-      .mockResolvedValueOnce(Response.json({ message: { content: [{
-        text: JSON.stringify(decision({ intent: "query", items: [], query })),
-      }] } }));
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({}, {status:503}))
+      .mockImplementationOnce((_: string, init: RequestInit) => modelReply(
+        decision({intent:"query",items:[],query}), JSON.parse(String(init.body)).text.format));
     vi.stubGlobal("fetch", fetch);
     const result = await parseExpenseText("fake", "how much did i spend on AI this month?");
-    expect(result.intent).toBe("query");
     expect(result.query).toEqual(query);
     expect(fetch).toHaveBeenCalledTimes(2);
     const first = fetch.mock.calls[0]![1] as RequestInit;
     const second = fetch.mock.calls[1]![1] as RequestInit;
     expect(second.body).toBe(first.body);
     expect(second.signal).toBe(first.signal);
+    expect(fetch.mock.calls[0]![0]).toBe("https://api.openai.com/v1/responses");
+    const payload = JSON.parse(String(first.body));
+    expect(payload).toMatchObject({store:false,model:"gpt-5.4-mini",text:{format:{name:"expense_query",strict:true}}});
+    expect(payload.text.format.schema.properties).not.toHaveProperty("items");
   });
-  it.each([
-    [422, { message: "Invalid response_format schema" }],
-    [401, { message: "Invalid API token" }],
-    [429, { message: "Rate limit exceeded" }],
-    [422, null],
-  ])("does not retry permanent or unrelated errors (%s)", async (status, body) => {
-    const fetch = vi.fn(async () => Response.json(body, { status }));
+  it.each([400,401,403,422,429])("does not send rejected requests elsewhere (%s)", async (status) => {
+    const fetch = vi.fn(async () => Response.json({error:{message:"sensitive"}}, {status}));
     vi.stubGlobal("fetch", fetch);
     await expect(parseExpenseText("fake", "how much did i spend on AI this month?"))
-      .rejects.toThrow(`Expense interpretation failed (${status})`);
+      .rejects.toThrow("Expense interpretation failed (" + status + ")");
     expect(fetch).toHaveBeenCalledOnce();
   });
-  it("stops after three unsuccessful generations and retains a useful diagnostic", async () => {
-    const fetch = vi.fn(async () => generationFailure());
-    vi.stubGlobal("fetch", fetch);
-    await expect(parseExpenseText("fake", "how much did i spend on AI this month?"))
-      .rejects.toThrow("Expense interpretation failed (422): No valid response generated");
-    expect(fetch).toHaveBeenCalledTimes(3);
-  });
-  it("uses schema-validated JSON mode if constrained generation keeps failing", async () => {
-    const result = decision({intent:"query",items:[],query:{...decision().query,view:"breakdown",compare_from:"",compare_to:"",trip:"",paid_in:"",payment_method:""}});
-    expect(matchesParseSchema(result)).toBe(true);
-    const fetch = vi.fn().mockResolvedValueOnce(generationFailure()).mockResolvedValueOnce(generationFailure())
-      .mockResolvedValueOnce(Response.json({message:{content:[{text:JSON.stringify(result)}]}}));
-    vi.stubGlobal("fetch",fetch);
-    expect((await parseExpenseText("fake","break that down")).query?.view).toBe("breakdown");
-    const final = JSON.parse(fetch.mock.calls[2]![1].body);
-    expect(final.response_format).toEqual({type:"json_object"});
-    expect(final.messages[0].content).toContain(JSON.stringify(PARSE_SCHEMA));
-  });
-  it("rejects incomplete JSON-mode decisions before they can reach the ledger", async () => {
-    const fetch = vi.fn().mockResolvedValueOnce(generationFailure()).mockResolvedValueOnce(generationFailure())
-      .mockResolvedValueOnce(Response.json({message:{content:[{text:JSON.stringify({intent:"log",confidence:"high"})}]}}));
+  it("rejects incomplete or malformed results before any write", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(completion({intent:"log",confidence:"high"}))
+      .mockResolvedValueOnce(Response.json({status:"incomplete",output:[]}))
+      .mockResolvedValueOnce(Response.json({status:"completed",output:[{type:"message",content:[{type:"refusal"}]}]}));
     vi.stubGlobal("fetch",fetch);
     await expect(parseExpenseText("fake","bread 2000")).rejects.toThrow("invalid decision");
+    for (let i=0; i<2; i++) await expect(parseExpenseText("fake","bread 2000")).rejects.toThrow("no complete reading");
+  });
+  it("requires every nested GPT output property and rejects missing fields", async () => {
+    const check = (rule: any) => {
+      if (rule.type==="object") {
+        expect(rule.additionalProperties).toBe(false);
+        expect(rule.required).toEqual(Object.keys(rule.properties));
+        Object.values(rule.properties).forEach(check);
+      } else if (rule.type==="array") check(rule.items);
+    };
+    check(PARSE_SCHEMA);
+    expect(matchesParseSchema({intent:"log"})).toBe(false);
   });
 });
 

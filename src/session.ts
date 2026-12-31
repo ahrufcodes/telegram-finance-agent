@@ -13,6 +13,19 @@ export interface ConversationStorage {
 const MAX_HISTORY = 20;
 const SESSION_MS = 24 * 60 * 60 * 1000;
 
+// Some Telegram callbacks have no user text. The model API rejects the entire
+// request for a single blank message. Keep complete exchanges only, including
+// when loading conversations saved by older versions.
+export function completeTurns(history: Conversation["history"]): Conversation["history"] {
+  const result: Conversation["history"] = [];
+  for (let i = 0; i + 1 < history.length; i++) {
+    const user = history[i], answer = history[i + 1];
+    if (user?.role !== "user" || answer?.role !== "assistant") continue;
+    if (user.content?.trim() && answer.content?.trim()) result.push(user, answer);
+  }
+  return result.slice(-MAX_HISTORY);
+}
+
 export async function getConversation(storage: ConversationStorage, key: string): Promise<Conversation> {
   const value = await storage.get<Conversation>(`conversation:${key}`);
   if (!value || Date.now() - value.updatedAt > SESSION_MS) {
@@ -22,16 +35,16 @@ export async function getConversation(storage: ConversationStorage, key: string)
     // Old clarification fragments must not become live drafts again through history.
     return { history: [], lastQuery: value.lastQuery, updatedAt: Date.now() };
   }
-  return value;
+  return { ...value, history: completeTurns(value.history) };
 }
 
 export async function saveTurn(
   storage: ConversationStorage, key: string, conversation: Conversation, input: string, reply: string,
 ): Promise<void> {
-  conversation.history = [...conversation.history,
-    { role: "user" as const, content: input.slice(0, 12000) },
-    { role: "assistant" as const, content: reply.slice(0, 4000) },
-  ].slice(-MAX_HISTORY);
+  conversation.history = completeTurns([...conversation.history,
+    { role: "user", content: input.slice(0, 12000) },
+    { role: "assistant", content: reply.slice(0, 4000) },
+  ]);
   conversation.updatedAt = Date.now();
   await storage.put(`conversation:${key}`, conversation);
 }

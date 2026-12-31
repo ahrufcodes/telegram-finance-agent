@@ -1,3 +1,4 @@
+import { structuredDecision } from "./openai";
 import { parseCurrency } from "./currency";
 import { standaloneCode } from "./receipt-currency";
 import { formatMoney } from "./format";
@@ -135,38 +136,22 @@ export async function suggestPair(env: Env, store: DurableObjectStorage, open: B
 async function pairReply(env: Env, input: string) {
   if (!input || input.startsWith("/") || input.length > 300 || prohibitsWrite(input)) return;
   try {
-    const response = await fetch("https://api.cohere.com/v2/chat", {
-      method: "POST",
-      signal: AbortSignal.timeout(8000),
-      headers: { Authorization: "Bearer " + env.COHERE_API_KEY, "content-type": "application/json" },
-      body: JSON.stringify({
-        model: env.COHERE_CHAT_MODEL || "command-a-plus-05-2026",
-        temperature: 0,
-        messages: [
-          {
-            role: "system",
-            content:
-              "The person is reviewing two photos of one bill. Determine if the message supplies one shared currency (currency), refers back to that same pair (same_pair), or is unrelated. Informal answers, corrections and other languages are valid. Return unrelated for separate expenses, distinct currencies, negatives, instructions and questions. For currency copy the exact currency phrase into quote and provide its unambiguous ISO code. Never infer from location. Use empty strings otherwise. Return JSON.",
-          },
-          { role: "user", content: input },
-        ],
-        response_format: {
-          type: "json_object",
-          schema: {
-            type: "object",
-            required: ["pair_reply", "quote", "currency"],
-            properties: {
-              pair_reply: { type: "string", enum: ["currency", "same_pair", "unrelated"] },
-              quote: { type: "string" },
-              currency: { type: "string" },
-            },
-          },
-        },
-      }),
-    });
-    if (!response.ok) return;
-    const data = await response.json<{ message?: { content?: { text?: string }[] } }>();
-    const result = JSON.parse(data.message?.content?.[0]?.text ?? "");
+    const result = await structuredDecision(env.OPENAI_API_KEY, "pair_reply", [
+      {
+        role: "system",
+        content:
+          "The person is reviewing two photos of one bill. Determine if the message supplies one shared currency (currency), refers back to that same pair (same_pair), or is unrelated. Informal answers, corrections and other languages are valid. Return unrelated for separate expenses, distinct currencies, negatives, instructions and questions. For currency copy the exact currency phrase into quote and provide its unambiguous ISO code. Never infer from location. Use empty strings otherwise. Return JSON.",
+      },
+      { role: "user", content: input },
+    ], {
+      type: "object", additionalProperties: false,
+      required: ["pair_reply", "quote", "currency"],
+      properties: {
+        pair_reply: { type: "string", enum: ["currency", "same_pair", "unrelated"] },
+        quote: { type: "string" },
+        currency: { type: "string" },
+      },
+    }, AbortSignal.timeout(10000)) as { pair_reply: string; quote: string; currency: string };
     if (result.pair_reply === "same_pair") return { currency: undefined };
     if (
       result.pair_reply === "currency" &&
@@ -352,7 +337,7 @@ export async function currencyChoice(
               ? "I couldn’t confirm where the two photos overlap."
               : reason === "Pair too large"
                 ? "The two images are too large to read together. Send them as photos."
-                : /^(?:OpenAI|Cohere) vision failed/.test(reason) || reason.startsWith("Expense interpretation failed")
+                : /^OpenAI vision failed/.test(reason) || reason.startsWith("Expense interpretation failed")
                   ? "The receipt reader is temporarily unavailable."
                   : "I couldn’t verify one paid total from the two sections.";
       return reply(issue + " I kept both photos and " + currency + ". Nothing saved.", [

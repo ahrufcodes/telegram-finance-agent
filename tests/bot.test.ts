@@ -1,3 +1,4 @@
+import { modelReply } from "./openai-fixtures";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/sheets",()=>({
   appendExpenseRows:vi.fn(async()=>[3]),updateExpenseRow:vi.fn(async()=>{}),
@@ -20,9 +21,9 @@ import { appendExpenseRows, updateExpenseRow, listExpenseRows, deleteLastExpense
 import { sendMessage, sendStatus } from "../src/telegram";
 import { getConversation } from "../src/session";
 import { decision, item, row, MemoryStorage } from "./fixtures";
-const env={TELEGRAM_BOT_TOKEN:"fake",COHERE_API_KEY:"fake",COHERE_CHAT_MODEL:"test",KNOWN_PEOPLE_JSON:"{}"} as Env;
+const env={TELEGRAM_BOT_TOKEN:"fake",OPENAI_API_KEY:"fake",KNOWN_PEOPLE_JSON:"{}"} as Env;
 let storage:MemoryStorage;
-let requests:Array<{messages:Array<{role:string;content:string}>}>;
+let requests:Array<{input:Array<{role:string;content:string}>}>;
 let modelReplies:unknown[];
 async function send(text:string,reply:unknown=decision()){
   modelReplies.push(reply);
@@ -32,7 +33,7 @@ beforeEach(()=>{
   vi.clearAllMocks();storage=new MemoryStorage();requests=[];modelReplies=[];
   vi.mocked(listExpenseRows).mockResolvedValue([row()]);
   vi.stubGlobal("fetch",vi.fn(async(_url,opts)=>{
-    requests.push(JSON.parse(opts.body));return Response.json({message:{content:[{text:JSON.stringify(modelReplies.shift())}]}});
+    const req = JSON.parse(opts.body); requests.push(req); return modelReply(modelReplies.shift(), req.text.format);
   }));
 });
 afterEach(()=>vi.unstubAllGlobals());
@@ -47,7 +48,7 @@ describe("complete conversations",()=>{
     await send("sorry naira",decision({items:[{...item("sent to mum",20000,"NGN"),recipient:"mum"}]}));
     expect(appendExpenseRows).toHaveBeenCalledWith(env,[expect.objectContaining({amountOriginal:20000,currencyOriginal:"NGN"})]);
     expect(updateExpenseRow).not.toHaveBeenCalled();
-    expect(requests[1]!.messages.some(m=>m.content==="Was that RWF, naira, or dollars?")).toBe(true);
+    expect(requests[1]!.input.some(m=>m.content==="Was that RWF, naira, or dollars?")).toBe(true);
   });
   it("protects an unrelated saved row if the model mistakes a draft clarification for an edit",async()=>{
     await send("sent mum 20k",decision({intent:"ask",reply:"Which currency?"}));
@@ -59,8 +60,8 @@ describe("complete conversations",()=>{
     await send("I paid 2000 RWF for it");
     await send("same again");
     expect(appendExpenseRows).toHaveBeenCalledTimes(2);
-    expect(requests[1]!.messages.some(m=>m.content==="I bought bread")).toBe(true);
-    expect(requests[2]!.messages.some(m=>m.role==="assistant"&&m.content.startsWith("Saved bread"))).toBe(true);
+    expect(requests[1]!.input.some(m=>m.content==="I bought bread")).toBe(true);
+    expect(requests[2]!.input.some(m=>m.role==="assistant"&&m.content.startsWith("Saved bread"))).toBe(true);
   });
   it("updates a description containing numbers without changing the amount",async()=>{
     await send("change last description to 2 eggs",decision({intent:"edit",target_row:2,edit:{...decision().edit,description:"2 eggs"}}));
@@ -81,7 +82,7 @@ describe("complete conversations",()=>{
   it("supports query follow-ups with saved filters and both sides of the dialogue",async()=>{
     await send("food this month?",decision({intent:"query",query:{...decision().query,from:"2026-10-01",to:"2026-10-31",category:"food"}}));
     await send("and last month?",decision({intent:"query",query:{...decision().query,from:"2026-09-01",to:"2026-09-30",category:"food"}}));
-    expect(requests[1]!.messages[0]!.content).toContain('"category":"food"');
+    expect(requests[1]!.input[0]!.content).toContain('"category":"food"');
     expect(sendMessage).toHaveBeenLastCalledWith("fake",1,expect.stringContaining("in September 2026"),{throwOnError:true});
     expect(appendExpenseRows).not.toHaveBeenCalled();
   });
@@ -90,7 +91,7 @@ describe("complete conversations",()=>{
 it("remembers explicit people hints in durable storage for later messages",async()=>{
   await send("Alex is my brother",decision({intent:"chat",items:[],people:[{name:"Alex",tags:["brother","family"]}],reply:"Remembered Alex as your brother."}));
   await send("bread 2000");
-  expect(requests[1]!.messages[0]!.content).toContain("alex: brother, family, alex");
+  expect(requests[1]!.input[0]!.content).toContain("alex: brother, family, alex");
   expect(await storage.get("people:1")).toEqual({alex:["brother","family","alex"]});
 });
 
@@ -99,7 +100,7 @@ it("lets acknowledgements and reactions use the conversation without nagging abo
   await send("thanks",decision({intent:"chat",items:[],reply:"You're welcome!"}));
   expect(sendMessage).toHaveBeenLastCalledWith("fake",1,"You're welcome!",{throwOnError:true});
   expect((await getConversation(storage,"1:1")).pending?.question).toBe("How much was it?");
-  expect(requests[1]!.messages.some(message=>message.content==="How much was it?")).toBe(true);
+  expect(requests[1]!.input.some(message=>message.content==="How much was it?")).toBe(true);
   expect(sendStatus).not.toHaveBeenCalled();
   expect(appendExpenseRows).not.toHaveBeenCalled();
 });
@@ -109,8 +110,8 @@ it("retains verified answers and displayed row order for reactions and 'the firs
   await send("show my food spending",decision({intent:"query",query:{...decision().query,category:"food",view:"list"}}));
   expect((await getConversation(storage,"1:1")).lastListedRows).toEqual([3,2]);
   await send("that's a lot",decision({intent:"chat",items:[],reply:"Want to look at which entries made up most of it?"}));
-  expect(requests[1]!.messages[0]!.content).toContain("12,000 RWF");
-  expect(requests[1]!.messages[0]!.content).toContain("[3,2]");
+  expect(requests[1]!.input[0]!.content).toContain("12,000 RWF");
+  expect(requests[1]!.input[0]!.content).toContain("[3,2]");
   expect(appendExpenseRows).not.toHaveBeenCalled();expect(updateExpenseRow).not.toHaveBeenCalled();
 });
 
@@ -156,7 +157,7 @@ describe("optional payment details", () => {
     modelReplies.push(decision({intent:"ask",reply:"How did you pay for the bread? Cash, card or MoMo?"}));
     await send("bread 2000", decision({items:[item("bread",2000,"DEFAULT")]}));
     expect(requests).toHaveLength(2);
-    expect(requests[1]!.messages[0]!.content).toContain("Leave payment_method empty");
+    expect(requests[1]!.input[0]!.content).toContain("Leave payment_method empty");
     expect(appendExpenseRows).toHaveBeenCalledOnce();
     expect(appendExpenseRows).toHaveBeenCalledWith(env,[expect.objectContaining({
       description:"bread",amountOriginal:2000,currencyOriginal:"RWF",paymentMethod:undefined,
@@ -188,7 +189,7 @@ describe("optional payment details", () => {
       pending:{priorText,kind:"log",question,draft:{intent:"ask",items:[]},expiresAt:now+60000},
     });
     await send("thanks", decision({intent:"chat",items:[],reply:"You're welcome!"}));
-    const messages = requests[0]!.messages;
+    const messages = requests[0]!.input;
     expect(messages[0]!.content).toContain("Pending draft: null");
     expect(messages.slice(1).map(m=>m.content)).toEqual(["hey","Hi!","thanks"]);
     expect((await getConversation(storage,"1:1")).pending).toBeUndefined();
@@ -210,7 +211,7 @@ describe("optional AI banter", () => {
   it("uses the same model call, keeps the saved result factual and suppresses repeats", async () => {
     await send("bread 2000", decision({ banter: line }));
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({response_format:{schema:{properties:{banter:{type:"string"}}}}});
+    expect(requests[0]).toMatchObject({text:{format:{schema:{properties:{banter:{type:"string"}}}}}});
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(last()).toContain("\n\n" + line);
     expect((await getConversation(storage, "1:1")).lastResult?.summary).not.toContain(line);
@@ -233,7 +234,7 @@ describe("optional AI banter", () => {
     await command("/banter");
     expect(last()).toContain("is off");
     await send("bread 2000", decision({ banter: line }));
-    expect(requests[0]).not.toHaveProperty("response_format.schema.properties.banter");
+    expect(requests[0]).not.toHaveProperty("text.format.schema.properties.banter");
     expect(last()).not.toContain(line);
     await command("/banter on");
     await send("bread 2000", decision({ banter: line }));
@@ -270,4 +271,53 @@ it("adds a newly learned relationship only to the associated item and remembers 
   expect(second!.tags).toEqual(["transport"]);
   await send("45 SAR for ليلى",decision({items:[gift]}));
   expect(vi.mocked(appendExpenseRows).mock.calls[1]![1][0]!.tags).toEqual(first!.tags);
+});
+
+describe("saved expense lookups", () => {
+  it.each(["HAVE I logged any movies lately", "have i logged any movies lately?"])(
+    "repairs existing empty Telegram turns and searches current rows for %s", async input => {
+      await storage.put("conversation:1:1", {
+        updatedAt: Date.now(), history: [
+          {role:"user",content:"hi"},{role:"assistant",content:"hello"},
+          {role:"user",content:"  "},{role:"assistant",content:"stale button response"},
+          {role:"user",content:"Submitted 1 receipts"},{role:"assistant",content:"Receipt saved."},
+        ],
+      });
+      const filler = Array.from({length: 25}, (_,i) => row({rowNumber:i+10, description:"Tea",tags:["food"]}));
+      vi.mocked(listExpenseRows).mockResolvedValue([
+        row({rowNumber:2, description:"Matinee", tags:["cinema"], currencyOriginal:"USD", amountOriginal:18}),
+        row({rowNumber:3, description:"Premiere", tags:["cinema","movies"], currencyOriginal:"EUR", amountOriginal:12}),
+        row({rowNumber:4, description:"Chair", tags:["shopping"]}),
+        row({rowNumber:5, description:"Old movie", tags:["movies"], expenseDate:"2026-08-01"}), ...filler,
+      ]);
+      await send(input, decision({intent:"query",items:[],query:{...decision().query,view:"lookup",
+        category:"movies",also_match:["cinema","CINEMA","not a saved tag"],from:"2026-09-02",to:"2026-10-01"}}));
+      const messages = requests[0]!.input;
+      expect(messages.slice(1).map(m=>m.content)).toEqual(["hi","hello","Submitted 1 receipts","Receipt saved.",input]);
+      const answer = vi.mocked(sendMessage).mock.calls.at(-1)![2];
+      expect(answer).toMatch(/^Yes, I found 2 saved entries for movies/);
+      expect(answer).toContain("Premiere — 12.00 EUR");
+      expect(answer).toContain("Matinee — 18.00 USD");
+      expect(answer).not.toMatch(/Chair|Old movie|Tea/);
+      const saved = await getConversation(storage, "1:1");
+      expect(saved.lastListedRows).toEqual([3,2]);
+      expect(saved.lastQuery?.alsoMatch).toEqual(["cinema"]);
+      expect(saved.history.every(m=>m.content.trim())).toBe(true);
+      expect(appendExpenseRows).not.toHaveBeenCalled();
+      expect(updateExpenseRow).not.toHaveBeenCalled();
+      expect(deleteLastExpenseRow).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps callback-only replies out of history without losing earlier context", async () => {
+    await send("hey",decision({intent:"chat",items:[],reply:"Hi!"}));
+    await handleMessage(env,{message_id:3,chat:{id:1},from:{id:1},action:"view:expired:list"},storage);
+    expect((await getConversation(storage,"1:1")).history.map(t=>t.content)).toEqual(["hey","Hi!"]);
+  });
+  it("doesn't assume every read is an expense when the user asks about another feature", async () => {
+    modelReplies.push(decision({ intent:"other",items:[] }));
+    await send("how much is my daily budget?", decision({intent:"settings",items:[],settings:{action:"show_budget"}}));
+    expect(requests).toHaveLength(2);
+    expect(appendExpenseRows).not.toHaveBeenCalled();
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[2]).toMatch(/budget/i);
+  });
 });

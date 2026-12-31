@@ -217,7 +217,8 @@ export const queryDateHints = (): string => {
   const monday = new Date(`${startOfKigaliWeek()}T12:00:00Z`);
   const shift = (n: number): string => iso(new Date(monday.getTime() + n * 86400000));
   return JSON.stringify({
-    today: day, thisWeek: [shift(0), shift(6)], lastWeek: [shift(-7), shift(-1)],
+    today: day, recently: [kigaliDayOffset(29), day],
+    thisWeek: [shift(0), shift(6)], lastWeek: [shift(-7), shift(-1)],
     thisMonth: [monthDay(0, 1), monthDay(1, 0)], lastMonth: [monthDay(-1, 1), monthDay(0, 0)],
     thisYear: [`${year}-01-01`, `${year}-12-31`],
   });

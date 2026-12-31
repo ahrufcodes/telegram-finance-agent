@@ -47,7 +47,7 @@ function init() {
   mkdirSync("private", { recursive: true, mode: 0o700 });
   const code = randomBytes(12).toString("hex");
   create(input, `TELEGRAM_BOT_TOKEN=
-COHERE_API_KEY=
+OPENAI_API_KEY=
 GOOGLE_SHEET_ID=
 KV_NAMESPACE_ID=
 # Keep this pairing code unchanged. Send only the /start message printed by init.
@@ -60,13 +60,13 @@ async function prepare(keyPath, cloud, workerName) {
   check(keyPath, "Pass the path to the Google service account JSON file.");
   check(!existsSync(config) && !existsSync(secrets) && !existsSync(dashboard), "Setup files already exist. Use connect or follow the update instructions.");
   const env = parseEnv(read(input));
-  for (const key of ["TELEGRAM_BOT_TOKEN", "COHERE_API_KEY", "GOOGLE_SHEET_ID", "PAIRING_CODE"]) {
+  for (const key of ["TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY", "GOOGLE_SHEET_ID", "PAIRING_CODE"]) {
     check(env[key], `Fill in ${key} in ${input}.`);
   }
   check(/^[\w-]+$/.test(env.GOOGLE_SHEET_ID), "Enter the spreadsheet ID without the URL.");
   if (cloud) {
     check(/^[a-z0-9][a-z0-9-]{0,62}$/.test(workerName), "Use a Worker name with lowercase letters, numbers and hyphens.");
-    check(!/\s/.test(env.COHERE_API_KEY), "Check the Cohere API key.");
+    check(!/\s/.test(env.OPENAI_API_KEY), "Check the OpenAI API key.");
   } else check(/^[a-f0-9]{32}$/i.test(env.KV_NAMESPACE_ID), "Check the KV namespace ID from Wrangler.");
   check(/^[a-f0-9]{24}$/.test(env.PAIRING_CODE), "Use the original pairing code from init.");
   const key = json(keyPath);
@@ -82,7 +82,7 @@ async function prepare(keyPath, cloud, workerName) {
   const credentials = {
     TELEGRAM_BOT_TOKEN: env.TELEGRAM_BOT_TOKEN,
     TELEGRAM_WEBHOOK_SECRET: randomBytes(32).toString("hex"),
-    COHERE_API_KEY: env.COHERE_API_KEY,
+    OPENAI_API_KEY: env.OPENAI_API_KEY,
     GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify(key),
   };
   if (cloud) {

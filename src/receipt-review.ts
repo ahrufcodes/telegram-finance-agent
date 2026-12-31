@@ -34,13 +34,12 @@ export async function reviewReceipt(env: Env, pending: PendingSession): Promise<
     return { ...refreshed, question, draft: { intent: "ask", ask: question, items: [], edit: null, people: [] } };
   }
   const draft = await parseExpenseText(
-    env.COHERE_API_KEY,
+    env.OPENAI_API_KEY,
     input,
     {},
     {
       receipt: true,
       receiptDetails: details,
-      model: env.COHERE_CHAT_MODEL,
       priorReceipt: pending.draft.receiptResolution,
     },
   );

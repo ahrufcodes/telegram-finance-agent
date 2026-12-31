@@ -74,7 +74,15 @@ export class ExpenseLedger extends DurableObject<Env> {
       if (voice) {
         await sendChatAction(this.env.TELEGRAM_BOT_TOKEN, message.chat.id, "record_voice");
         const file = await downloadTelegramFile(this.env.TELEGRAM_BOT_TOKEN, voice.file_id);
-        const transcript = await transcribeVoice(this.env.COHERE_API_KEY, file, this.env.AI);
+        const transcript = await transcribeVoice(this.env.OPENAI_API_KEY, file).catch(error => {
+          console.warn("Voice transcription unavailable", { status: photoFailureStatus(error) });
+          return "";
+        });
+        if (!transcript) {
+          await sendMessage(this.env.TELEGRAM_BOT_TOKEN, message.chat.id,
+            "I couldn’t transcribe that voice note. Please resend it or type it here.");
+          return;
+        }
         message = { ...message, text: [transcript, message.caption].filter(Boolean).join("\n") };
       }
       if (
@@ -85,10 +93,11 @@ export class ExpenseLedger extends DurableObject<Env> {
         return;
       await handleMessage(this.env, message, this.ctx.storage, mutation, run);
     } catch (error) {
+      const interpretation = error instanceof Error && error.message.startsWith("Expense interpretation ");
       console.error("message processing failed", {
         messageId: message.message_id,
         stage: mutation.started ? "after mutation began" : "before write",
-        operation: run?.source?.stage, status: photoFailureStatus(error),
+        operation: run?.source?.stage ?? (interpretation ? "parser" : undefined), status: photoFailureStatus(error),
       });
       if (run) {
         if (run.result.status !== "saved") run.result.status = mutation.started ? "uncertain" : "failed";
@@ -96,7 +105,9 @@ export class ExpenseLedger extends DurableObject<Env> {
       }
       const reply = mutation.started
         ? "I couldn't finish confirming that request. It may already be saved. Check the relevant report or ask me to list the entry before sending it again."
-        : "I couldn't finish that request. No expense was changed. Please try again.";
+        : interpretation
+          ? "I couldn’t interpret that message just now. Nothing changed. You can still check /today or /month."
+          : "I couldn't finish that request. No expense was changed. Please try again.";
       await sendMessage(this.env.TELEGRAM_BOT_TOKEN, message.chat.id, reply);
     }
   }

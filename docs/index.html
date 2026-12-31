@@ -81,7 +81,7 @@
       <div class="wrap split">
         <div>
           <div class="eyebrow">Guided setup</div><h2 id="setup-title">Run your own bot.</h2>
-          <p>Start with a new Telegram bot and a blank spreadsheet. This guide uses the Cloudflare dashboard. You’ll need GitHub, Telegram, Google Cloud, Cohere and Cloudflare accounts. Provider fees may apply.</p>
+          <p>Start with a new Telegram bot and a blank spreadsheet. This guide uses the Cloudflare dashboard. You’ll need GitHub, Telegram, Google Cloud, OpenAI and Cloudflare accounts. Provider fees may apply.</p>
           <p>Keep keys on your computer and in your Worker’s secrets. This page never asks you to paste them.</p>
           <a class="link" href="https://github.com/ahrufcodes/telegram-finance-agent#set-up-your-bot">Full guide and CLI setup <span aria-hidden="true">↗</span></a>
         </div>
@@ -111,7 +111,7 @@ node docs/setup.mjs init</code></pre>
             </li>
             <li>
               <h3 tabindex="-1">Prepare the six secrets</h3>
-              <p>Add a <a href="https://dashboard.cohere.com/api-keys">Cohere API key</a> after <code>COHERE_API_KEY=</code>. Leave <code>KV_NAMESPACE_ID</code> blank and keep the original pairing code. Save the file.</p>
+              <p>Add an <a href="https://platform.openai.com/api-keys">OpenAI API key</a> after <code>OPENAI_API_KEY=</code>. Enable Responses write and Audio request access for voice notes. Leave <code>KV_NAMESPACE_ID</code> blank and keep the original pairing code. Save the file.</p>
               <p>Replace the quoted path with your downloaded JSON file’s path. Run this in the same terminal.</p>
               <pre><code>node docs/setup.mjs cloud "/path/to/your-google-key.json"</code></pre>
               <p>The helper checks your Telegram pairing and creates <code>private/cloudflare.env</code>. Keep this file private.</p>
@@ -139,7 +139,7 @@ node docs/setup.mjs status</code></pre>
       <div><div class="eyebrow">Before you start</div><h2>Where does my<br>data go?</h2></div>
       <div>
         <details open><summary>Does this demo use my information?</summary><p>The preview uses fictional transactions. You can add a sample lunch, undo it, or snooze a reminder. Everything resets when you reload. The demo sends no financial data to a server.</p></details>
-        <details><summary>Who processes messages in my own bot?</summary><p>Telegram delivers messages to your Cloudflare Worker. Cohere processes requests and can receive recent expenses, photos and audio. Workers AI may transcribe voice notes. Use a private chat.</p></details>
+        <details><summary>Who processes messages in my own bot?</summary><p>Telegram delivers messages to your Cloudflare Worker. OpenAI processes chat messages, relevant history, recent expenses, receipt photos and voice notes. The bot uses GPT for both receipt reading and transcription. Use a private chat.</p></details>
         <details><summary>What’s saved outside the spreadsheet?</summary><p>Expenses and original input go into Google Sheets. Cloudflare stores wallet entries, reminders, conversation state, caches and other records. The bot cannot transfer money. <a href="https://github.com/ahrufcodes/telegram-finance-agent#where-your-data-goes">Read the data flow</a>.</p></details>
       </div>
     </section>

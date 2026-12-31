@@ -79,7 +79,7 @@ export async function resumePhoto(storage: ConversationStorage, run: PhotoRun, f
 export function photoFailureStatus(error: unknown) {
   if (!(error instanceof Error)) return;
   const status = error.message.match(
-    /^(?:(?:Cohere|OpenAI) vision|Expense interpretation|Telegram file download) failed \((\d{3})\)/,
+    /^(?:OpenAI vision|Voice transcription|Expense interpretation|Telegram file download) failed \((\d{3})\)/,
   )?.[1];
   return status ? Number(status) : undefined;
 }

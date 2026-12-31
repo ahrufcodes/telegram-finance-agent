@@ -6,7 +6,7 @@ Use synthetic data for tests and bug reports. Leave personal names, real transac
 
 ## Never commit
 
-- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `COHERE_API_KEY`
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `OPENAI_API_KEY`
 - Google service account JSON (`GOOGLE_SERVICE_ACCOUNT_JSON`)
 - Telegram account and spreadsheet IDs. Treat both as private when configuring a template.
 - Real `wrangler.jsonc` (use `wrangler.example.jsonc`)

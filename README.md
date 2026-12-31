@@ -44,7 +44,9 @@ For the full instructions below, follow steps 1–3, then choose the **Cloudflar
 
 Install [Git](https://git-scm.com/downloads) and [Node.js 24](https://nodejs.org/en/download) with npm. Open a terminal on macOS or Linux, or PowerShell on Windows. After cloning, run all commands from the project folder.
 
-You’ll need Telegram, Google Cloud, Cloudflare and a Cohere API key. Check provider usage limits and pricing before deploying. Read [where your data goes](#where-your-data-goes) before sending personal records.
+Already running an older version? [Update your Worker secrets before upgrading](#updating-a-running-bot).
+
+You’ll need Telegram, Google Cloud, Cloudflare and an OpenAI API key. Check provider usage limits and pricing before deploying. Read [where your data goes](#where-your-data-goes) before sending personal records.
 
 ### 1. Get the code
 
@@ -89,9 +91,9 @@ Use a fresh bot and send only setup messages until you finish. Telegram may deli
 
 Use a dedicated sheet. The first save sets up headers and formatting. It may rename the first tab or replace an existing `Summary` layout.
 
-### 4. Add Cohere and Cloudflare
+### 4. Add OpenAI and Cloudflare
 
-Create a [Cohere API key](https://dashboard.cohere.com/api-keys) and paste it after `COHERE_API_KEY=`. Your account needs access to a chat model that supports [structured output](https://docs.cohere.com/docs/structured-outputs). See [model settings](#model-settings) for voice and image support.
+Create an [OpenAI project API key](https://platform.openai.com/api-keys) and paste it after `OPENAI_API_KEY=` in the local `private/setup.env` file. For a restricted key, enable **Responses → Write** and **Audio → Request**. Check your [API billing](https://platform.openai.com/settings/organization/billing/overview) and [model access](#model-settings). API usage is billed separately from ChatGPT.
 
 Sign in to [Cloudflare](https://dash.cloudflare.com/). Choose one path below.
 
@@ -133,7 +135,7 @@ Save `private/setup.env`. All four entries should now have values.
 | Field | Where it comes from |
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | BotFather |
-| `COHERE_API_KEY` | Cohere dashboard |
+| `OPENAI_API_KEY` | OpenAI platform |
 | `GOOGLE_SHEET_ID` | Spreadsheet URL between `/d/` and `/edit` |
 | `KV_NAMESPACE_ID` | The 32-character ID printed by Wrangler |
 
@@ -148,9 +150,9 @@ On Windows, a path like `"C:\Users\you\Downloads\finance-key.json"` works. The h
 | Generated file | Contents |
 | --- | --- |
 | `wrangler.jsonc` | Owner ID, sheet ID, KV binding and settings from [the example](wrangler.example.jsonc) |
-| `private/worker-secrets.json` | Bot token, generated webhook secret, Cohere key and the service account JSON encoded as a string |
+| `private/worker-secrets.json` | Bot token, generated webhook secret, OpenAI key and the service account JSON encoded as a string |
 
-Review `name` in `wrangler.jsonc`. The default Worker name is `telegram-finance-agent`. Choose a different name if that Worker already exists in your account. Keep the file valid JSON and preserve the `LEDGER` binding, SQLite migration, font rule and AI binding.
+Review `name` in `wrangler.jsonc`. The default Worker name is `telegram-finance-agent`. Choose a different name if that Worker already exists in your account. Keep the file valid JSON and preserve the `LEDGER` binding, SQLite migration and font rule.
 
 Check the local bundle first. The second command deploys code and [uploads the four secrets](https://developers.cloudflare.com/workers/configuration/secrets/) to Cloudflare.
 
@@ -217,7 +219,9 @@ Check the confirmation before continuing. If the bot reports that a save may hav
 
 **Already logged it?** Send the photo. The bot skips an identical file or matching dated, paid items unless merchant or invoice details conflict. To intentionally repeat a skipped purchase, put `save again` on its own caption line.
 
-For less obvious matches, the bot groups items by receipt and checks manually logged expenses too. It sends Cohere up to eight candidate summaries with merchant, date, currency, full bill total, up to ten item descriptions and prices, and whether the invoice numbers agree. The comparison uses a fingerprint for the invoice number. If the model is unavailable, strong matches such as the same date and total still get a review.
+**Look up a purchase.** Ask “Have I logged any movies lately?” to see up to five recent matches with dates and original prices. The bot treats “recently” as the last 30 calendar days including today. It can group equivalent saved tags, such as movies and cinema. Each row appears once, and mixed purchases show the amount for the entire saved row.
+
+For less obvious matches, the bot groups items by receipt and checks manually logged expenses too. It sends OpenAI up to eight candidate summaries with merchant, date, currency, full bill total, up to ten item descriptions and prices, and whether the invoice numbers agree. The comparison uses a fingerprint for the invoice number. If the model is unavailable, strong matches such as the same date and total still get a review.
 
 - **View original** shows the existing purchase. **Same purchase** keeps it as is and remembers the photo fingerprint while the saved entry is unchanged. **Save separately** records the new receipt once.
 - If a single manual entry has the same total and currency and no receipt, **Link receipt ID** adds a fingerprint to the existing row. The sheet keeps its original amount and categories. The bot does not archive the image.
@@ -279,8 +283,7 @@ For less obvious matches, the bot groups items by receipt and checks manually lo
 | Google Sheets | Expense rows, amounts, dates, tags, payment details, original input and receipt fingerprints. Input can include receipt extraction text or a voice transcript |
 | Cloudflare Durable Object | Wallet movements, loans, goals, schedules, preferences, learned relationships, conversation context, queued Telegram file IDs, receipt drafts and update records. The spreadsheet ID selects the ledger |
 | Cloudflare KV | Cached Google access token, exchange rates, setup flags and digest delivery markers |
-| Cohere and Workers AI | Cohere receives messages with relevant conversation history, recent expenses and configured name hints. It receives receipt text and can receive images with the default reader. Workers AI can receive audio if Cohere transcription falls back |
-| OpenAI (optional) | Receipt images and image prompts only when the OpenAI receipt secret is enabled |
+| OpenAI | Chat messages, relevant conversation history, tags, recent or referenced expenses, optional name hints, receipt images and text, candidate summaries for duplicate checks, and voice recordings for transcription. Responses requests use `store: false`. |
 
 A spreadsheet export covers expenses only. It omits reminders, balances and other Durable Object records. Conversation context expires after 24 hours and unfinished requests expire after 30 minutes. These limits control what the bot recalls, not deletion from Telegram or the sheet.
 
@@ -297,7 +300,7 @@ Start with `node docs/setup.mjs status` if you used the helper. It reads the loc
 | Telegram already has a webhook | Use a fresh bot for setup. [Telegram disables polling while a webhook is active](https://core.telegram.org/bots/api#getupdates). The helper leaves existing deployments alone. |
 | Worker loads but the bot stays silent | Check `status`, the Worker URL and the owner ID in `wrangler.jsonc`. Send `/start` from the same Telegram account. Check `npx wrangler tail` locally during a new request. |
 | Telegram reports HTTP 403 | The deployed webhook secret must match the secret registered with Telegram. Redeploy with the same secrets file and rerun `connect`. |
-| `/start` works but expense logging fails | Verify Sheets API access, spreadsheet ID, service-account Editor access and Cohere model access. Review the sheet before retrying an interrupted write. |
+| `/start` works but expense logging fails | Verify Sheets API access, spreadsheet ID, service-account Editor access and OpenAI model access. Review the sheet before retrying an interrupted write. |
 | Buttons don’t respond | Use the owner’s private chat. Check that the webhook accepts `callback_query`. Refresh an old report before using its buttons. |
 | Voice or photos fail but text works | Check the models below. Try a short audio clip or a clear photo with one receipt. |
 | `Setup files already exist` | If you already prepared this bot, keep the generated files and continue with deployment or `connect`. For a different bot, use a separate clone, Worker and KV namespace. |
@@ -309,19 +312,12 @@ Start with `node docs/setup.mjs status` if you used the helper. It reads the loc
 
 | Task | Default model | Where to change it |
 | --- | --- | --- |
-| Chat and expense interpretation | `command-a-plus-05-2026` | `vars.COHERE_CHAT_MODEL` in `wrangler.jsonc` |
-| Receipt images | `command-a-vision-07-2025` | [Optional OpenAI receipt reader](#optional-openai-receipt-reader) |
-| Voice | `cohere-transcribe-03-2026` with a Workers AI Whisper fallback | [src/transcribe.ts](src/transcribe.ts) |
+| Chat, expenses, receipt images, follow-ups and duplicate review | [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) | [src/openai.ts](src/openai.ts) |
+| Voice notes | [GPT Transcribe](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create) | [src/transcribe.ts](src/transcribe.ts) |
 
-Check [Cohere’s model catalog](https://docs.cohere.com/docs/models) against your account. You can also set `vars.DISPLAY_NAME` for the evening greeting and `vars.KNOWN_PEOPLE_JSON` for optional name and tag hints. Keep all personal values in the ignored config.
+The bot uses OpenAI for all model calls. Failed requests stay with the same provider. The app validates structured decisions and calculates results from your sheet. Try a fictional expense before sending personal data.
 
-### Optional OpenAI receipt reader
-
-The default reader uses Cohere. To switch receipt photos, two-photo albums and image rechecks to [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini), check your [OpenAI API billing](https://platform.openai.com/settings/organization/billing/overview) and [create a project API key](https://platform.openai.com/api-keys). API usage is billed separately from ChatGPT.
-
-After deploying the Worker, open its **Settings → Variables and Secrets** in Cloudflare. Select **Add**, choose **Secret**, name it `OPENAI_RECEIPT_API_KEY`, paste the key there and deploy. For a CLI deployment with your Worker configuration selected, use `npx wrangler secret put OPENAI_RECEIPT_API_KEY` and enter the key at the prompt. Keep it out of chat and committed files.
-
-With this secret set, receipt photos and their image prompts go to the OpenAI Responses API with `store: false`. A failed read stays with the selected provider. Cohere is still required for extracted text, chat and expense interpretation. Remove the secret and deploy to return to Cohere vision. Try a sample receipt before sending personal data.
+Set `vars.DISPLAY_NAME` for the evening greeting and `vars.KNOWN_PEOPLE_JSON` for optional name and tag hints. Keep personal values in your ignored config.
 
 ### Manual setup
 
@@ -330,7 +326,7 @@ With this secret set, receipt photos and their image prompts go to the OpenAI Re
 
 1. Copy [wrangler.example.jsonc](wrangler.example.jsonc) to `wrangler.jsonc`. Use a new KV namespace and a dedicated sheet as described above.
 2. Set `vars.TELEGRAM_ALLOWED_USER_ID` to your numeric Telegram **user ID as a string**. On an unused bot, read `message.from.id` from your own private update using [getUpdates](https://core.telegram.org/bots/api#getupdates) before registering a webhook. Verify the sender. A bot username or bot ID will not work.
-3. Set `vars.GOOGLE_SHEET_ID` and `kv_namespaces[0].id`. Keep the binding names, migration, AI binding and asset rule.
+3. Set `vars.GOOGLE_SHEET_ID` and `kv_namespaces[0].id`. Keep the binding names, migration and asset rule.
 4. Supply all four [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) using Wrangler. `GOOGLE_SERVICE_ACCOUNT_JSON` must contain the complete JSON key as a string. The optional styling script in [scripts/](scripts/) uses a local file path instead.
 5. Deploy with `npm run deploy -- --secrets-file PATH_TO_SECRETS_JSON`. Register [setWebhook](https://core.telegram.org/bots/api#setwebhook) with your public HTTPS URL ending in `/telegram`, `secret_token` equal to `TELEGRAM_WEBHOOK_SECRET`, `max_connections` set to `1` and `allowed_updates` set to `["message","callback_query"]`. Use a randomly generated secret that meets Telegram’s token rules.
 6. Confirm the registered URL using [getWebhookInfo](https://core.telegram.org/bots/api#getwebhookinfo), then follow [Your first expense](#your-first-expense).
@@ -338,6 +334,12 @@ With this secret set, receipt photos and their image prompts go to the OpenAI Re
 </details>
 
 ### Updating a running bot
+
+**Upgrading from the previous provider?** This version requires a dedicated `OPENAI_API_KEY` for all model calls. Review [where your data goes](#where-your-data-goes) first. The bot does not reuse the old receipt-only secret.
+
+1. Before updating the connected deployment, add `OPENAI_API_KEY` as a Worker secret in Cloudflare or run `npx wrangler secret put OPENAI_API_KEY` in the configured project. Give it Responses write and Audio request permissions.
+2. For a CLI install, update the required secret name in the ignored `wrangler.jsonc` and in the private secrets file. Remove the legacy chat model variable and unused Workers AI binding. Keep the other bindings and secrets unchanged. For a dashboard install, update the saved copy of the secrets too.
+3. After deploying, try a text expense, a voice note and a sample receipt. Confirm that a lookup returns the saved entries before retiring old credentials.
 
 Keep the original Worker name, spreadsheet ID, KV namespace and Durable Object migration. Changing the sheet ID selects a different set of wallet, conversation and reminder records. Keep a secure backup of your configuration and secrets outside Git.
 

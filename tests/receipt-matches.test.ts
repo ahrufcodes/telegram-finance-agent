@@ -1,3 +1,4 @@
+import { completion } from "./openai-fixtures";
 import { afterEach, expect, it, vi } from "vitest";
 import { receiptDetails, withoutInvoice } from "../src/receipt-currency";
 import { loadMatch, openMatches, proposeMatch } from "../src/receipt-matches";
@@ -5,16 +6,14 @@ import { duplicateWarning, receiptId, receiptIdentity } from "../src/receipts";
 import type { ParsedItem } from "../src/types";
 import { MemoryStorage, row } from "./fixtures";
 
-const env = { COHERE_CHAT_MODEL: "configured-model" } as Env;
+const env = { OPENAI_API_KEY: "fake" } as Env;
 const scan: ParsedItem[] = [
   { description: "Lunch special", amount: 6000, currency: "RWF", expense_date: "2026-10-01", tags: ["food"] },
 ];
 const id = receiptId("new", scan);
 const model = (candidate = 1) => {
   const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
-    Response.json({
-      message: { content: [{ text: JSON.stringify({ receipt_match: "review", candidate }) }] },
-    }),
+    completion({ receipt_match: "review", candidate }),
   );
   vi.stubGlobal("fetch", fetch);
   return fetch;
@@ -47,8 +46,8 @@ it("compares the full split bill and sends a bounded set of summaries without no
   expect(card?.saved).toContain("#14");
   expect(card?.attach).toBe(true);
   const body = JSON.parse(String(fetch.mock.calls[0]![1].body));
-  expect(body.model).toBe("configured-model");
-  const content = body.messages[1].content;
+  expect(body.model).toBe("gpt-5.4-mini");
+  const content = body.input[1].content;
   const payload = JSON.parse(content);
   expect(payload.candidates).toHaveLength(8);
   expect(payload.candidates[0].total).toBe(6000);
@@ -67,7 +66,7 @@ it("compares hashed invoice references across OCR variations without repeating t
   const original = row({ receiptId: before, amountOriginal: 6010, expenseDate: "2026-09-30" });
   const card = await proposeMatch(env, new MemoryStorage(), [original], after, "upload", scan);
   expect(card?.attach).toBe(false);
-  const prompt = JSON.parse(String(fetch.mock.calls[0]![1].body)).messages[1].content;
+  const prompt = JSON.parse(String(fetch.mock.calls[0]![1].body)).input[1].content;
   expect(JSON.parse(prompt).candidates[0].invoice).toBe("same");
   expect(prompt).not.toContain(receiptIdentity(before).invoice!);
   expect(prompt).not.toMatch(/dx\s*101/i);

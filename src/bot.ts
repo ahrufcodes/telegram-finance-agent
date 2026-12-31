@@ -10,7 +10,7 @@ import type { PhotoRun } from "./photo-batches";
 import { enrichTags } from "./tags";
 import { parseExpenseText } from "./parse";
 import { loadPeopleMap, mergePeopleMaps, type PeopleMap } from "./people";
-import { answerExpenseQuery, filterExpenses, queryNeedsExchangeRate } from "./queries";
+import { answerExpenseQuery, filterExpenses, listedEntries, queryNeedsExchangeRate } from "./queries";
 import { withoutInvoice, receiptDetails, type ReceiptDetails } from "./receipt-currency";
 import { reviewReceipt } from "./receipt-review";
 import { confirmedMatch, loadMatch, rememberMatch, matchButtons, matchKey, matchQuestion, originalSummary, proposeMatch, type MatchDraft } from "./receipt-matches";
@@ -141,9 +141,8 @@ export async function handleMessage(
     const fx = queryNeedsExchangeRate(rows, q) ? await getDailyFx(env.KV) : undefined;
     if (fx && !ratePerUsd(q.currency, fx)) { await reply(`No exchange rate available for ${q.currency}.`); return; }
     conversation.lastQuery = q;
-    conversation.lastListedRows = q.view === "list" ? filterExpenses(rows, q)
-      .sort((a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.rowNumber - a.rowNumber)
-      .slice(0, 20).map(row => row.rowNumber) : undefined;
+    conversation.lastListedRows = q.view === "list" || q.view === "lookup"
+      ? listedEntries(filterExpenses(rows, q), q.view).map(row => row.rowNumber) : undefined;
     if (conversation.pending?.kind === "query") delete conversation.pending;
     const buttons = followUps(conversation, q, rows);
     if (!visual) {
@@ -411,10 +410,10 @@ export async function handleMessage(
   } : approve ? { ...pendingPhoto!.draft, continuesReceipt: true } : payment ? {
     intent: "log", items: [{ ...payment.item, trip: tripOn(prefs.trips, payment.item.expense_date!)?.name }],
     edit: null, ask: null, people: [],
-  } : await parseExpenseText(env.COHERE_API_KEY, input, knownPeople, {
+  } : await parseExpenseText(env.OPENAI_API_KEY, input, knownPeople, {
     banter: personalContext && prefs.banter !== false && !conversation.pending && !conversation.editEntry,
-    conversation, recentRows: run ? [] : recentRows, receipt: Boolean(image), receiptDetails: details, model: env.COHERE_CHAT_MODEL,
-    availableTags: [...new Set(rows.flatMap(row => row.tags))].slice(0, 200),
+    conversation, recentRows: run ? [] : recentRows, receipt: Boolean(image), receiptDetails: details,
+    availableTags: [...new Set([...rows].reverse().flatMap(row => row.tags))].slice(0, 400),
     trips: prefs.trips, savedTrips: [...new Set(rows.flatMap(row => row.trip ? [row.trip] : []))],
   });
   if (decision.reviewReceipt) { await recheck(); return; }

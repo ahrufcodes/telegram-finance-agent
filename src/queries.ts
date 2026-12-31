@@ -30,13 +30,14 @@ export function expenseGroup(row: SheetExpenseRow, view: ExpenseQuery["view"]): 
 }
 
 export function filterExpenses(rows: SheetExpenseRow[], query: ExpenseQuery): SheetExpenseRow[] {
+  const categories = new Set(query.category ? [query.category, ...(query.alsoMatch ?? [])].map(categoryName) : []);
   return rows.filter(row => {
     if (query.from && row.expenseDate < query.from) return false;
     if (query.to && row.expenseDate > query.to) return false;
     if (query.paidIn && row.currencyOriginal !== query.paidIn) return false;
     if (query.paymentMethod && row.paymentMethod !== query.paymentMethod) return false;
     if (query.trip && normalized(row.trip ?? "") !== normalized(query.trip)) return false;
-    if (query.category && !row.tags.some(tag => categoryName(tag) === categoryName(query.category))) return false;
+    if (categories.size && !row.tags.some(tag => categories.has(categoryName(tag)))) return false;
     if (query.person && !row.tags.some(tag => normalized(tag.replace(/^person:/i, "")) === normalized(query.person)) &&
       !includesWords(row.description, query.person)) return false;
     if (query.search && !includesWords(`${row.description} ${row.tags.join(" ")}`, query.search)) return false;
@@ -48,7 +49,7 @@ const previousPeriodQuery = (query: ExpenseQuery) =>
   ({ ...query, from: query.compareFrom!, to: query.compareTo! });
 
 export function queryNeedsExchangeRate(rows: SheetExpenseRow[], query: ExpenseQuery): boolean {
-  if (query.view === "currencies" || isReportingCurrency(query.currency)) return false;
+  if (query.view === "lookup" || query.view === "currencies" || isReportingCurrency(query.currency)) return false;
   const periods = query.compareFrom && query.compareTo ? [query, previousPeriodQuery(query)] : [query];
   return periods.some(period => filterExpenses(rows, period).some(row => row.currencyOriginal !== query.currency));
 }
@@ -115,10 +116,34 @@ export function querySubject(query: ExpenseQuery) {
   ].filter(Boolean).join(" ") || "in total";
 }
 
+// Reuse this order for numbered follow-ups as well as the displayed entries.
+export function listedEntries(matched: SheetExpenseRow[], view: ExpenseQuery["view"]) {
+  return [...matched].sort((a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.rowNumber - a.rowNumber)
+    .slice(0, view === "lookup" ? 5 : 20);
+}
+
+function lookupAnswer(matched: SheetExpenseRow[], query: ExpenseQuery, period: string) {
+  const filters = [query.category, query.search, query.person, query.trip, query.paidIn,
+    query.paymentMethod && paymentLabels[query.paymentMethod]].filter(Boolean);
+  const focus = filters.length ? " for " + filters.join(" · ") : "";
+  if (!matched.length) return `I couldn’t find any saved entries${focus} ${period}.`;
+  const entries = listedEntries(matched, "lookup");
+  const lines = [`Yes, I found ${matched.length} saved ${matched.length === 1 ? "entry" : "entries"}${focus} ${period}.`, ""];
+  for (const row of entries) {
+    const date = new Date(row.expenseDate + "T12:00:00Z").toLocaleDateString("en-GB", {
+      day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+    });
+    lines.push(`• ${row.description} — ${formatMoney(row.amountOriginal, row.currencyOriginal)} · ${date} (#${row.rowNumber})`);
+  }
+  if (matched.length > entries.length) lines.push("", "These are the latest five. Ask me to show more.");
+  return lines.join("\n");
+}
+
 export function answerExpenseQuery(rows: SheetExpenseRow[], query: ExpenseQuery, template = "", fx?: FxRates): string {
   const matched = filterExpenses(rows, query);
   const subject = querySubject(query);
   const period = queryPeriod(query);
+  if (query.view === "lookup") return lookupAnswer(matched, query, period);
   if (query.view === "currencies") {
     const current = currencyTotals(matched, subject, period);
     if (!query.compareFrom || !query.compareTo) return current;
@@ -156,12 +181,12 @@ export function answerExpenseQuery(rows: SheetExpenseRow[], query: ExpenseQuery,
     }
   }
   if (query.view === "list" && matched.length) {
-    const sorted = [...matched].sort((a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.rowNumber - a.rowNumber);
+    const sorted = listedEntries(matched, query.view);
     lines.push("", "Here are the entries:");
-    for (const row of sorted.slice(0, 20)) {
+    for (const row of sorted) {
       lines.push(`• ${row.description} — ${formatMoney(row.amountOriginal, row.currencyOriginal)}${paymentNote(row)} (${row.expenseDate}, #${row.rowNumber})`);
     }
-    if (sorted.length > 20) lines.push(`Those are the latest 20 of ${sorted.length}. Tell me a narrower period to see the rest.`);
+    if (matched.length > 20) lines.push(`Those are the latest 20 of ${matched.length}. Tell me a narrower period to see the rest.`);
   }
   if (["breakdown", "methods", "categories"].includes(query.view) && matched.length) {
     // Each row belongs to exactly one description group; overlapping tags cannot double-count it.

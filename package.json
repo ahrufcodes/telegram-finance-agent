@@ -47,12 +47,17 @@
       "GOOGLE_SERVICE_ACCOUNT_JSON": {
         "description": "The entire single-line JSON object, including braces, from private/cloudflare.env."
       },
-      "COHERE_API_KEY": {
-        "description": "Your Cohere API key. Your account needs access to the configured chat model."
+      "OPENAI_API_KEY": {
+        "description": "Your OpenAI project API key with Responses write and Audio request access."
       },
       "KV": {
         "description": "Create a dedicated namespace for this bot."
       }
+    }
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
     }
   }
 }

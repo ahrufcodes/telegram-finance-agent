@@ -1,3 +1,4 @@
+import { completion, modelReply, visionReply } from "../openai-fixtures";
 import { env, exports } from "cloudflare:workers";
 import { runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,46 +94,46 @@ beforeEach(async()=>{
       if(url.includes("/values/"))return Response.json({values:saved});
       return Response.json({sheets:[{properties:{sheetId:0,title:"Expenses"}}]});
     }
-    if (url.endsWith("/audio/transcriptions")) return Response.json({text:"Both are SAR"});
-    if(url.includes("api.cohere.com")){
+    if (url==="https://api.openai.com/v1/audio/transcriptions") return Response.json({text:"Both are SAR"});
+    if(url==="https://api.openai.com/v1/responses"){
       const payload = JSON.parse(init?.body as string);
-      if(payload.response_format?.schema?.properties?.pair_reply){
+      if(payload.text.format.schema?.properties?.pair_reply){
         const reply = scopeReplies.shift() ?? {pair_reply:"unrelated",quote:"",currency:""};
-        return Response.json({message:{content:[{text:JSON.stringify(reply)}]}});
+        return completion(reply);
       }
-      if(payload.response_format?.schema?.properties?.receipt_match){
-        matchPrompts.push(payload.messages.at(-1).content);
+      if(payload.text.format.schema?.properties?.receipt_match){
+        matchPrompts.push(payload.input.at(-1).content);
         const result=matchReplies.shift() ?? {receipt_match:"different",candidate:0};
-        if (result==="offline") return Response.json({},{status:503});
-        return Response.json({message:{content:[{text:JSON.stringify(result)}]}});
+        if (result==="offline") return Response.json({},{status:401});
+        return completion(result);
       }
       if(generationFailures>0){
         generationFailures--;
-        return Response.json({message:"No valid response generated. Try updating messages"},{status:422});
+        return Response.json({error:{message:"Unavailable"}},{status:503});
       }
-      const input=JSON.parse(init?.body as string).messages.at(-1).content as string;
+      const input=payload.input.at(-1).content as string;
       if (Array.isArray(input)) {
-        const images = input.filter(part=>part.type==="image_url");
+        const images = input.filter(part=>part.type==="input_image");
         if (images.length===2) {
-          pairReads.push(images.map(part=>atob(part.image_url.url.split(",")[1]).split("/").at(-1)!));
+          pairReads.push(images.map(part=>atob(part.image_url.split(",")[1]).split("/").at(-1)!));
           const text = jointResponses.shift();
           if (!text) return Response.json({}, {status:400});
-          return Response.json({message:{content:[{text}]}});
+          return visionReply(text,payload.text.format);
         }
         visionCalls++;
         const text = visionResults.shift() ?? visionText;
         if (!text) return Response.json({}, {status:400});
         if (text === "TEMPORARY") return Response.json({}, {status:503});
-        return Response.json({ message: { content: [{ text }] } });
+        return visionReply(text,payload.text.format);
       }
-      if (input.startsWith("Receipt extraction")) photoPrompts.push(JSON.parse(init?.body as string).messages);
-      if (decisions.length) return Response.json({message:{content:[{text:JSON.stringify(decisions.shift())}]}});
+      if (input.startsWith("Receipt extraction")) photoPrompts.push(payload.input);
+      if (decisions.length) return modelReply(decisions.shift(),payload.text.format);
       const result=input.startsWith("How much")
         ? decision({intent:"query",items:[],query:{...decision().query,category:"food"}})
         : input === "lunch 37.5 Saudi riyals and coffee 4 USD"
           ? decision({items:[{...item("lunch",37.5,"SAR"),tags:["food"]},item("coffee",4,"USD")]})
           : decision({items:[input.startsWith("taxi")?{...item("taxi",500),tags:["transport"]}:item()]});
-      return Response.json({message:{content:[{text:JSON.stringify(result)}]}});
+      return modelReply(result,payload.text.format);
     }
     throw Error(`Unexpected external request: ${new URL(url).hostname}`);
   }));
@@ -799,7 +800,7 @@ it("routes a spoken answer across the intended drafts and keeps the already-vali
   expect(visionCalls).toBe(2);
   expect(delivered).toHaveLength(2);
   expect(delivered[1]).toContain("19.00 SAR");
-  const modelCalls = vi.mocked(fetch).mock.calls.filter(([url])=>String(url).includes("api.cohere.com/v2/chat"));
+  const modelCalls = vi.mocked(fetch).mock.calls.filter(([url])=>String(url).includes("api.openai.com/v1/responses"));
   // Two image reads and two decisions. No extra model call for explicit scope or currency.
   expect(modelCalls).toHaveLength(4);
 });
@@ -821,7 +822,7 @@ it("does not carry receipt text into unrelated chats or change the validated pri
   const turns=await runInDurableObject(env.LEDGER.getByName("test-sheet"),async(_,state)=>
     state.storage.get<{history:unknown[]}>("conversation:1:1"));
   expect(JSON.stringify(turns?.history)).not.toContain("private-ocr-marker");
-  expect(vi.mocked(fetch).mock.calls.filter(([url])=>String(url).includes("api.cohere.com/v2/chat"))).toHaveLength(2);
+  expect(vi.mocked(fetch).mock.calls.filter(([url])=>String(url).includes("api.openai.com/v1/responses"))).toHaveLength(2);
 });
 
 it("keeps the model's banter in one Telegram confirmation and writes independent tags to Sheets",async()=>{

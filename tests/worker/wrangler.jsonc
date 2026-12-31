@@ -12,11 +12,10 @@
     "TELEGRAM_ALLOWED_USER_ID": "1",
     "GOOGLE_SHEET_ID": "test-sheet",
     "DISPLAY_NAME": "",
-    "COHERE_CHAT_MODEL": "command-a-plus-05-2026",
     "KNOWN_PEOPLE_JSON": "{}",
     "TELEGRAM_BOT_TOKEN": "test",
     "TELEGRAM_WEBHOOK_SECRET": "test-secret",
-    "COHERE_API_KEY": "test",
+    "OPENAI_API_KEY": "test",
     "GOOGLE_SERVICE_ACCOUNT_JSON": "{}"
   },
   "kv_namespaces": [

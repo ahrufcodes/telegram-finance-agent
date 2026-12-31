@@ -79,3 +79,30 @@ it("allows natural wording while substituting exact computed facts",()=>{
     expect(renderQueryTemplate(template,facts)).toBeNull();
   }
 });
+
+it("anchors recently to thirty inclusive days in the ledger timezone", async () => {
+  const { vi } = await import("vitest");
+  const { queryDateHints } = await import("../src/dates");
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-31T22:05:00Z"));
+  try { expect(JSON.parse(queryDateHints()).recently).toEqual(["2026-12-03","2027-01-01"]); }
+  finally { vi.useRealTimers(); }
+});
+
+it("answers a lookup in the paid currencies without needing FX or implying a total", async () => {
+  const {queryNeedsExchangeRate} = await import("../src/queries");
+  const lookup = {...query, view:"lookup" as const, currency:"SAR" as const};
+  expect(queryNeedsExchangeRate(rows, lookup)).toBe(false);
+  expect(answerExpenseQuery(rows, lookup)).toContain("coffee — 2.00 USD");
+  expect(answerExpenseQuery(rows, {...lookup,category:"concerts"})).toContain("couldn’t find any saved entries");
+});
+
+it("keeps the display and follow-up selection to the same five most recent hits", async () => {
+  const {listedEntries} = await import("../src/queries");
+  const many=Array.from({length:7},(_,i)=>row({rowNumber: i+2, expenseDate:"2026-09-10"}));
+  expect(listedEntries(many,"lookup").map(r=>r.rowNumber)).toEqual([8,7,6,5,4]);
+  const reply=answerExpenseQuery(many,{...query,view:"lookup"});
+  expect(reply).toContain("7 saved entries");
+  expect(reply).toContain("#4)");
+  expect(reply).not.toContain("#3)");
+});
