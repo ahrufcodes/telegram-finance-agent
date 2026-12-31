@@ -102,6 +102,7 @@ describe("OpenAI expense interpretation", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     const first = fetch.mock.calls[0]![1] as RequestInit;
     const second = fetch.mock.calls[1]![1] as RequestInit;
+    expect(first.redirect).toBe("manual");
     expect(second.body).toBe(first.body);
     expect(second.signal).toBe(first.signal);
     expect(fetch.mock.calls[0]![0]).toBe("https://api.openai.com/v1/responses");
@@ -109,12 +110,17 @@ describe("OpenAI expense interpretation", () => {
     expect(payload).toMatchObject({store:false,model:"gpt-5.4-mini",text:{format:{name:"expense_query",strict:true}}});
     expect(payload.text.format.schema.properties).not.toHaveProperty("items");
   });
-  it.each([400,401,403,422,429])("does not send rejected requests elsewhere (%s)", async (status) => {
+  it.each([307,400,401,403,422,429])("does not send rejected requests elsewhere (%s)", async (status) => {
     const fetch = vi.fn(async () => Response.json({error:{message:"sensitive"}}, {status}));
     vi.stubGlobal("fetch", fetch);
     await expect(parseExpenseText("fake", "how much did i spend on AI this month?"))
       .rejects.toThrow("Expense interpretation failed (" + status + ")");
     expect(fetch).toHaveBeenCalledOnce();
+  });
+  it("identifies transport failures without exposing request details", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("private details")));
+    await expect(parseExpenseText("fake", "did I buy anything today?"))
+      .rejects.toThrow(/^Expense interpretation request failed before a response$/);
   });
   it("rejects incomplete or malformed results before any write", async () => {
     const fetch = vi.fn().mockResolvedValueOnce(completion({intent:"log",confidence:"high"}))

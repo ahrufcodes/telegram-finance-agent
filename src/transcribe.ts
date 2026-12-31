@@ -1,4 +1,4 @@
-import { fetchRead } from "./read-retry";
+import { postOpenAI } from "./openai";
 
 export async function transcribeVoice(key: string, file: { bytes: ArrayBuffer; filename: string; mime: string }) {
   if (!key?.trim()) throw Error("Missing OpenAI key");
@@ -8,10 +8,7 @@ export async function transcribeVoice(key: string, file: { bytes: ArrayBuffer; f
   const form = new FormData();
   form.append("model", "gpt-transcribe");
   form.append("file", new Blob([file.bytes], { type: mime }), filename);
-  const response = await fetchRead("https://api.openai.com/v1/audio/transcriptions", {
-    method: "POST", redirect: "error", headers: { Authorization: "Bearer " + key.trim() }, body: form,
-  }, 30000);
-  if (!response.ok) throw Error("Voice transcription failed (" + response.status + ")");
+  const response = await postOpenAI(key, "audio/transcriptions", "Voice transcription", form, AbortSignal.timeout(30000));
   const result = await response.json<{ text?: string }>();
   if (typeof result.text !== "string" || !result.text.trim()) throw Error("No voice transcript");
   return result.text.trim();

@@ -94,6 +94,12 @@ beforeEach(async()=>{
       if(url.includes("/values/"))return Response.json({values:saved});
       return Response.json({sheets:[{properties:{sheetId:0,title:"Expenses"}}]});
     }
+    // Run workerd's actual request validation before returning a fake model response.
+    // A plain fetch mock accepts options that the deployed compatibility date rejects.
+    if (url.startsWith("https://api.openai.com/")) {
+      const outgoing = new Request(url, init);
+      expect(outgoing.redirect).toBe("manual");
+    }
     if (url==="https://api.openai.com/v1/audio/transcriptions") return Response.json({text:"Both are SAR"});
     if(url==="https://api.openai.com/v1/responses"){
       const payload = JSON.parse(init?.body as string);
@@ -181,6 +187,22 @@ it("handles concurrent expenses, a duplicate delivery, and a subsequent spending
   await exports.default.fetch(request(1003,"How much did I spend on food?"));
   expect(appends).toBe(2);
   expect(delivered.at(-1)).toContain("2,000 RWF on food across your saved history, across 1 expense");
+});
+
+it("answers a recent purchase lookup before and after /cancel through the webhook", async () => {
+  await chat(1900, "bread 2000");
+  const before = structuredClone(saved);
+  const lookup = decision({intent:"query", items:[], query:{...decision().query,
+    from:"2026-09-02", to:"2026-10-01", view:"lookup", category:"groceries", also_match:["food"]}});
+  for (const id of [1901, 1903]) {
+    const answer = await chat(id, "did i save any groceries recently?", lookup);
+    expect(answer).toContain("Yes, I found 1 saved entry");
+    expect(answer).toContain("bread — 2,000 RWF");
+    expect(buttons.some(button => button.endsWith(":list"))).toBe(true);
+    if (id === 1901) await chat(1902, "/cancel");
+  }
+  expect(saved).toEqual(before);
+  expect(appends).toBe(1);
 });
 
 it("answers a spending question after a model generation failure without changing the ledger",async()=>{
