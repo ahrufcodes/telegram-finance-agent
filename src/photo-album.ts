@@ -3,6 +3,7 @@ import { combineDrafts, inspectPair } from "./receipt-sections";
 import { confirmedMatch } from "./receipt-matches";
 import { duplicateWarning } from "./receipts";
 import { listExpenseRows } from "./sheets";
+import { SheetsError } from "./sheets-error";
 import { pairPrompt } from "./photo-choices";
 import type { BatchDraft } from "./photo-batches";
 
@@ -86,6 +87,13 @@ export async function prepareAlbum(env: Env, store: DurableObjectStorage, photos
     // A provider error or uncertain match must never turn a possible pair
     // into two automatic writes. Keep both Telegram references for retry.
     for (const d of drafts) if (d.messageId !== existing?.messageId) d.pending.retryRead = true;
+    if (error instanceof SheetsError) {
+      console.error("Receipt album check failed", error.details);
+      return {
+        drafts, choice: undefined,
+        text: error.explanation + " Nothing saved. I kept both photos for review. Use /pending to retry.",
+      };
+    }
     const issue =
       reason === "Unclear overlap"
         ? "I’m unsure whether these are one receipt or two."

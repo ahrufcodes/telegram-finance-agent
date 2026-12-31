@@ -1,6 +1,7 @@
 import { entrySnapshot } from "./receipt-matches";
 import { loadPeopleMap } from "./people";
 import { getSheetsAccessToken } from "./google-auth";
+import { googleJson, googleRequest, SheetsError } from "./sheets-error";
 import { HEADERS, parsePaymentMethod, SHEET_TAB, SUMMARY_TAB, type ExpenseDetails } from "./types";
 import { parseCurrency } from "./currency";
 import { nowInKigaliFriendly, ratePerUsd } from "./fx";
@@ -844,11 +845,11 @@ export async function attachToManualEntry(env: Env, expected: SheetExpenseRow, r
   // One atomic update. Resolve a lost response by reading the exact row, never by appending.
   try {
     await sheetsPost(token, env.GOOGLE_SHEET_ID, ":batchUpdate", { requests });
-  } catch {
+  } catch (error) {
     const check = (await listExpenseRows(env)).find(row => row.rowNumber === expected.rowNumber);
     if (!check || check.receiptId !== receipt ||
         entrySnapshot([{ ...check, receiptId: undefined }]) !== entrySnapshot([expected])) {
-      throw Error("Could not confirm receipt attachment");
+      throw error;
     }
   }
   return true;
@@ -880,7 +881,7 @@ export const appendExpenseRows = async (
     const range = appended.updates?.updatedRange?.match(/!A(\d+):[A-Z]+(\d+)$/);
     const start = Number(range?.[1]);
     if (!range || start < 2 || Number(range[2]) !== start + rows.length - 1) {
-      throw new Error("Sheets append returned an unexpected row range");
+      throw new SheetsError("POST", "invalid");
     }
     rowNumbers = rows.map((_, i) => start + i);
   } catch (error) {
@@ -1168,7 +1169,7 @@ export const listExpenseRows = async (env: Env): Promise<SheetExpenseRow[]> => {
       `/values/${encodeURIComponent(`${SHEET_TAB}!A:V`)}?valueRenderOption=UNFORMATTED_VALUE`);
   } catch (error) {
     // An untouched spreadsheet has no Expenses tab yet; the first write creates it.
-    if (error instanceof Error && /Unable to parse range/i.test(error.message)) return [];
+    if (error instanceof SheetsError && error.reason === "range") return [];
     throw error;
   }
   const values = data.values ?? [];
@@ -1289,7 +1290,12 @@ export const aggregateExpenses = async (
 
 const sheetsGet = async <T>(token: string, sheetId: string, path: string): Promise<T> => {
   const response = await sheetsFetch("GET", token, sheetId, path);
-  return (await response.json()) as T;
+  const data = await googleJson<T & ValueRange & Spreadsheet>("GET", response);
+  if ((data.values !== undefined && (!Array.isArray(data.values) || !data.values.every(Array.isArray))) ||
+      (data.sheets !== undefined && !Array.isArray(data.sheets))) {
+    throw new SheetsError("GET", "invalid", response.status);
+  }
+  return data;
 };
 
 const sheetsPost = async <T>(
@@ -1299,7 +1305,7 @@ const sheetsPost = async <T>(
   body: unknown,
 ): Promise<T> => {
   const response = await sheetsFetch("POST", token, sheetId, path, body);
-  return (await response.json()) as T;
+  return googleJson<T>("POST", response);
 };
 
 const sheetsPut = async (
@@ -1332,39 +1338,32 @@ const sheetsFetch = async (
   body?: unknown,
 ): Promise<Response> => {
   const maxAttempts = 4;
-  let lastStatus = 0;
-
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}${path}`, {
+  for (let attempt = 1; ; attempt += 1) {
+    const response = await googleRequest(method, `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20000),
     });
 
     if (response.ok) {
       return response;
     }
 
-    lastStatus = response.status;
     if (method === "GET" && response.status === 400) {
       const failure = await response.json<{error?:{message?:string}}>().catch(() => null);
       // Preserve the empty-sheet signal without including provider data in logs.
-      if (/Unable to parse range/i.test(failure?.error?.message ?? "")) throw Error("Unable to parse range");
-    } else await response.body?.cancel();
+      if (/Unable to parse range/i.test(failure?.error?.message ?? "")) throw new SheetsError(method, "range", 400);
+    } else await response.body?.cancel().catch(() => {});
     const retryable = method !== "POST" && RETRYABLE_SHEETS.has(response.status);
     if (!retryable || attempt === maxAttempts) {
-      break;
+      throw SheetsError.http(method, response.status);
     }
-    // 0.5s, 1.5s, 3.5s — give Sheets time to recover
+    // Wait 0.5, 2 and 4.5 seconds between retries.
     const delayMs = 500 * attempt * attempt;
     console.error(`Sheets ${method} ${response.status}; retry ${attempt}/${maxAttempts} in ${delayMs}ms`);
     await sleep(delayMs);
   }
-
-  throw new Error(`Sheets ${method} failed (${lastStatus})`);
 };

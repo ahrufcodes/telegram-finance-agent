@@ -23,6 +23,7 @@ export type PhotoResult = {
   match?: MatchCard;
   resumed?: boolean;
   retryRead?: boolean;
+  sheetIssue?: string;
   status: "match" | "saved" | "duplicate" | "pending" | "failed" | "uncertain";
   label: string;
   question?: string;
@@ -340,6 +341,11 @@ export function batchSummary(results: PhotoResult[]) {
     failed = numbers("failed"),
     uncertain = numbers("uncertain");
   if (duplicates) lines.push("", "Skipped possible duplicates: " + duplicates + ".");
+  const sheetIssues = results.filter(r => (r.status === "failed" || r.status === "uncertain") && r.sheetIssue);
+  for (const issue of new Set(sheetIssues.map(r => r.sheetIssue))) {
+    const refs = sheetIssues.filter(r => r.sheetIssue === issue).map(r => "#" + r.number);
+    lines.push(refs.join(", ") + " — " + issue);
+  }
   if (failed) lines.push("Couldn’t finish " + failed + ". Check /pending before resending.");
   const resumed = results.filter(r=>r.resumed);
   if (resumed.length) lines.push("Already open · " + resumed.map(r=>"#"+r.number).join(", ") + ". I kept the original drafts.");
@@ -376,7 +382,7 @@ async function sendSummary(env: Env, store: DurableObjectStorage, batch: Batch) 
   const key = id + ":" + id;
   const conversation = await getConversation(store, key);
   let text = batch.albumReview ?? batchSummary(results);
-  if (!batch.albumReview && !batch.separate && !batch.photos[0]?.answer && results.length === 2 && results.every(r => r.status === "pending" && !r.approval)) {
+  if (!batch.albumReview && !batch.separate && !batch.photos[0]?.answer && results.length === 2 && results.every(r => r.status === "pending" && !r.approval && !r.sheetIssue)) {
     const open = await openDrafts(store);
     if (open.length === 2 && open.every(d => results.some(r => r.messageId === d.messageId))) {
       const suggestion = await suggestPair(env, store, open, !!batch.group);

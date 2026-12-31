@@ -1584,3 +1584,81 @@ describe("photo recovery", () => {
     expect(appends).toBe(0);
   });
 });
+
+describe("Google Sheets failures in Telegram", () => {
+  const capture = () => vi.spyOn(console, "error").mockImplementation(() => {});
+  afterEach(() => vi.restoreAllMocks());
+
+  function failSheets(fail: (url: string) => Response | undefined) {
+    const normal = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("https://sheets.googleapis.com/")) {
+        const response = fail(url);
+        if (response) return response;
+      }
+      return normal(url, init);
+    }));
+  }
+
+  it("names the failed read, logs a safe reason and recovers without a reset", async () => {
+    const log = capture();
+    let unavailable = true;
+    failSheets(() => unavailable ? Response.json({error:{message:"private email and receipt"}}, {status:403}) : undefined);
+    const reply = await chat(18100, "did i save any groceries recently?");
+    expect(reply).toContain("Google Sheets denied access");
+    expect(reply).toContain("No expense was changed");
+    expect(log).toHaveBeenCalledWith("message processing failed", expect.objectContaining({
+      operation:"sheets", method:"GET", stage:"before write", status:403, reason:"access",
+    }));
+    expect(JSON.stringify([log.mock.calls, reply])).not.toMatch(/private email|test-sheet|test-token|googleapis/);
+    unavailable = false;
+    expect(await chat(18101, "How much did I spend on food?")).toContain("couldn't find any saved expenses");
+    expect(appends).toBe(0);
+  });
+
+  it("reports sign-in errors before trying to read the sheet", async () => {
+    const log = capture();
+    await env.KV.delete("google:access_token");
+    expect(await chat(18102, "/month")).toContain("sign in to Google Sheets");
+    expect(log).toHaveBeenCalledWith("message processing failed", expect.objectContaining({
+      operation:"sheets", method:"auth", reason:"credentials", stage:"before write",
+    }));
+    expect(appends).toBe(0);
+  });
+
+  it("warns before a repeat when a write cannot be confirmed", async () => {
+    const log = capture();
+    let attempts = 0;
+    failSheets(url => {
+      if (!url.includes(":append")) return undefined;
+      attempts++;
+      throw new TypeError("private Google URL");
+    });
+    const reply = await chat(18103, "bread 2000");
+    expect(reply).toContain("Google Sheets");
+    expect(reply).toContain("Check the sheet before trying again");
+    expect(reply).not.toContain("No expense was changed");
+    expect(log).toHaveBeenCalledWith("message processing failed", expect.objectContaining({
+      operation:"sheets", method:"POST", reason:"connection", stage:"after mutation began",
+    }));
+    expect(JSON.stringify([log.mock.calls, reply])).not.toContain("private Google URL");
+    expect(attempts).toBe(1);
+  });
+
+  it.each([true, false])("keeps photos for review if Sheets is unavailable (album=%s)", async album => {
+    const log = capture();
+    failSheets(() => new Response("private error", {status:404}));
+    await queuePhoto(18104, "top", "", album ? "paired" : undefined);
+    await queuePhoto(18105, "bottom", "", album ? "paired" : undefined);
+    await drainPhotos();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain("Google Sheets");
+    expect(delivered[0]).toContain("for review");
+    expect(log).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      operation:"sheets", method:"GET", reason:"missing", status:404,
+    }));
+    expect(appends).toBe(0);
+    expect(visionCalls).toBe(0);
+    expect(pairReads).toHaveLength(0);
+  });
+});

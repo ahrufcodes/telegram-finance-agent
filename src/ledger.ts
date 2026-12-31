@@ -2,6 +2,7 @@ import { checkInContext } from "./digests";
 import { deliverReminders } from "./reminders";
 import { DurableObject } from "cloudflare:workers";
 import { photoFailureStatus } from "./photo-recovery";
+import { SheetsError } from "./sheets-error";
 import { handleMessage } from "./bot";
 import { armPhotoAlarm, enqueuePhoto, processNextPhoto, queueDraftReply, type PhotoRun } from "./photo-batches";
 import { transcribeVoice } from "./transcribe";
@@ -94,21 +95,25 @@ export class ExpenseLedger extends DurableObject<Env> {
       await handleMessage(this.env, message, this.ctx.storage, mutation, run);
     } catch (error) {
       const interpretation = error instanceof Error && error.message.startsWith("Expense interpretation ");
+      const sheets = error instanceof SheetsError ? error : undefined;
       console.error("message processing failed", {
         messageId: message.message_id,
         stage: mutation.started ? "after mutation began" : "before write",
-        operation: run?.source?.stage ?? (interpretation ? "parser" : undefined), status: photoFailureStatus(error),
+        ...(sheets?.details ?? {
+          operation: run?.source?.stage ?? (interpretation ? "parser" : undefined), status: photoFailureStatus(error),
+        }),
       });
       if (run) {
+        if (sheets) run.result.sheetIssue = sheets.explanation;
         if (run.result.status !== "saved") run.result.status = mutation.started ? "uncertain" : "failed";
         return;
       }
-      const reply = mutation.started
+      const fallback = mutation.started
         ? "I couldn't finish confirming that request. It may already be saved. Check the relevant report or ask me to list the entry before sending it again."
         : interpretation
           ? "I couldn’t interpret that message just now. Nothing changed. You can still check /today or /month."
           : "I couldn't finish that request. No expense was changed. Please try again.";
-      await sendMessage(this.env.TELEGRAM_BOT_TOKEN, message.chat.id, reply);
+      await sendMessage(this.env.TELEGRAM_BOT_TOKEN, message.chat.id, sheets?.reply(mutation.started) ?? fallback);
     }
   }
 }

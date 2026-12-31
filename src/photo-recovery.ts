@@ -14,7 +14,7 @@ export type PhotoSource = {
 
 const explain: Record<PhotoStage, string> = {
   download: "I couldn’t download the photo from Telegram.",
-  sheet: "I couldn’t check the saved purchases.",
+  sheet: "I couldn’t check your purchases in Google Sheets.",
   vision: "I couldn’t read the image.",
   parser: "I couldn’t verify the purchase details.",
   fx: "The exchange rate wasn’t available.",
@@ -26,7 +26,7 @@ const explain: Record<PhotoStage, string> = {
 export function keepForReview(run: PhotoRun, messageId: number, fileId: string) {
   const source = run.source;
   if (!source || run.result.status !== "failed") return;
-  const question = explain[source.stage] + " Tap Recheck to try again.";
+  const question = (run.result.sheetIssue ?? explain[source.stage]) + " Tap Recheck to try again.";
   run.pending = {
     receiptId: source.hash,
     receiptMessageId: messageId,

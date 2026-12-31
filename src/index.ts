@@ -1,4 +1,5 @@
 import { runScheduledDigests } from "./digests";
+import { SheetsError } from "./sheets-error";
 import { acknowledge, registerBotMenu, type TelegramUpdate } from "./telegram";
 export { ExpenseLedger } from "./ledger";
 
@@ -46,6 +47,7 @@ export default {
     return new Response("ok");
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runScheduledDigests(env).catch(() => console.error("Scheduled digest failed")));
+    ctx.waitUntil(runScheduledDigests(env).catch(error =>
+      console.error("Scheduled digest failed", error instanceof SheetsError ? error.details : {})));
   },
 } satisfies ExportedHandler<Env>;

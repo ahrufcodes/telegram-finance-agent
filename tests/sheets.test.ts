@@ -94,7 +94,7 @@ describe("confirmation after lost Sheets responses", () => {
     });
     const result = appendExpenseRows(env,entries);
     if (state === "complete") await expect(result).resolves.toEqual([2,3]);
-    else await expect(result).rejects.toThrow("lost response");
+    else await expect(result).rejects.toMatchObject({name:"SheetsError", method:"POST", reason:"connection"});
     expect(appends).toBe(1);
   });
 });
@@ -104,4 +104,32 @@ it("treats a missing Expenses tab as empty without leaking the provider response
   expect(await listExpenseRows(env)).toEqual([]);
   vi.mocked(fetch).mockImplementation(async()=>Response.json({error:{message:"private-value"}},{status:403}));
   await expect(listExpenseRows(env)).rejects.toThrow(/^Sheets GET failed \(403\)$/);
+});
+
+describe("safe Sheets failures", () => {
+  it.each([401, 403, 404, 429, 503])("reports the final Google status after any retries (%i)", async status => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fetch).mockImplementation(async () => Response.json({error:{message:"sensitive"}}, {status}));
+      const failure = listExpenseRows(env).catch(error => error);
+      await vi.runAllTimersAsync();
+      const error = await failure;
+      expect(error.details).toMatchObject({operation:"sheets", method:"GET", status});
+      expect(error.message + error.reply(false)).not.toContain("sensitive");
+      expect(fetch).toHaveBeenCalledTimes(status === 429 || status >= 500 ? 4 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("distinguishes a timeout from a malformed response and an empty sheet", async () => {
+    vi.mocked(fetch)
+      .mockRejectedValueOnce(new DOMException("private URL", "TimeoutError"))
+      .mockResolvedValueOnce(new Response("private, invalid JSON"))
+      .mockResolvedValueOnce(Response.json({values:["invalid row"]}))
+      .mockResolvedValueOnce(Response.json({range:"Expenses!A1"}));
+    await expect(listExpenseRows(env)).rejects.toMatchObject({method:"GET", reason:"timeout"});
+    for (let i = 0; i < 2; i++)
+      await expect(listExpenseRows(env)).rejects.toMatchObject({method:"GET", reason:"invalid"});
+    expect(await listExpenseRows(env)).toEqual([]);
+  });
 });
