@@ -100,3 +100,28 @@ it("handles leap months and assigns one category per row, including untagged row
   expect(summary).toContain("Other — 6,000 RWF (1)");
   expect(summary).not.toMatch(/Groceries|Transport/);
 });
+
+it("accepts the actual arrival date and extends one stay without moving its start or overlapping another stay", async () => {
+  const store = new MemoryStorage();
+  const prefs: Preferences = {trips: []};
+  const initial = settingsCommand("/trip", "SAR 2026-12-22 2027-01-10 Saudi Arabia");
+  expect(initial).toEqual({action:"start_trip", trip});
+  if (typeof initial === "string") throw Error("Invalid trip");
+  await applySettings(env, store, prefs, initial, []);
+  const longer = settingsCommand("/trip", "SAR 2027-01-16 Saudi Arabia");
+  if (typeof longer === "string") throw Error("Invalid extension");
+  await applySettings(env, store, prefs, longer, []);
+  expect((await getPreferences(store)).trips).toEqual([{...trip,to:"2027-01-16"}]);
+  const next: Trip = {name:"Tokyo", currency:"JPY",from:"2027-01-18",to:"2027-01-20"};
+  await applySettings(env,store,prefs,{action:"start_trip",trip:next},[]);
+  await applySettings(env,store,prefs,{action:"start_trip",trip:{...trip,to:"2027-01-19"}},[]);
+  expect((await getPreferences(store)).trips).toEqual([{...trip,to:"2027-01-16"},next]);
+  expect(typeof settingsCommand("/trip","SAR 2026-12-24 2027-02-29 Saudi Arabia")).toBe("string");
+});
+
+it("keeps a recent search independent of a shorter stay", () => {
+  const result = normalizeDecision(decision({intent:"query",items:[],query:{
+    ...decision().query, window:"recent", from:trip.from, to:trip.to, currency:"", category:"cinema", view:"lookup",
+  }}), "any movies lately?", {trips:[trip]});
+  expect(result.query).toMatchObject({from:"2026-11-29",to:"2026-12-28",currency:"SAR",category:"cinema"});
+});

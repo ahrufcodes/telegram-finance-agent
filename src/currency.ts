@@ -48,3 +48,42 @@ export function currencyInText(text: string): Currency | null {
   }
   return aliases.find(([pattern]) => pattern.test(text))?.[1] ?? null;
 }
+
+// Date and place alone cannot settle a shared currency name outside a
+// configured trip. Build the vocabulary from the same supported codes as FX.
+type NamedUnit = { code: Currency; name: string; unit: string };
+let vocabulary: NamedUnit[] | undefined;
+const words = (s: string) => s.toLowerCase().normalize("NFKD")
+  .replace(/\p{Diacritic}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+function currencyNames() {
+  if (vocabulary) return vocabulary;
+  vocabulary = ["en", "ar"].flatMap(locale => {
+    const labels = new Intl.DisplayNames([locale], { type:"currency", fallback:"none" });
+    return CURRENCIES.flatMap(code => {
+      const name = words(labels.of(code) ?? "");
+      if (!name || name === code.toLowerCase()) return [];
+      const unit = name.split(" ").at(locale === "ar" ? 0 : -1)!;
+      return [{code,name,unit}];
+    });
+  });
+  return vocabulary;
+}
+
+export function paymentName(input: string) {
+  const text = " " + words(input) + " ";
+  const has = (name: string) => text.includes(" " + name + " ") || text.includes(" " + name + "s ");
+  // A full local name is evidence for the model. For a correction or
+  // several alternative codes, leave the selection to the contextual parser.
+  if (text.trim().split(" ").some(token => parseCurrency(token) && currencyInText(token))) return;
+  const matches = currencyNames().filter(n => n.name.includes(" ") && has(n.name));
+  if (matches.length) return { named: [...new Set(matches.map(n => n.code))], shared: [] as Currency[] };
+  // Only apply the shared-name guard to a bare unit immediately following
+  // an amount. Preserve explicit ISO codes and established currency aliases.
+  if (currencyInText(input)) return;
+  const units = [...text.matchAll(/\p{N}+\s+(\p{L}+)/gu)].map(m => m[1]!);
+  if (units.length !== 1) return;
+  const shared = currencyNames().filter(n => n.unit === units[0] || n.unit + "s" === units[0]);
+  const codes = [...new Set(shared.map(n => n.code))];
+  if (codes.length > 1) return {named: [] as Currency[], shared: codes};
+}

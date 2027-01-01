@@ -1,3 +1,6 @@
+import { getPreferences } from "./settings";
+import { currencyOffer } from "./receipt-review";
+import { rememberReply, repliedEntries } from "./reply-context";
 import { prepareAlbum } from "./photo-album";
 import { keepForReview, type PhotoSource } from "./photo-recovery";
 import { standaloneCode } from "./receipt-currency";
@@ -29,8 +32,10 @@ export type PhotoResult = {
   question?: string;
   total?: { amount: number; currency: Currency };
   rows?: number[];
+  entryIds?: string[];
   alert?: string;
   approval?: string;
+  offer?: { text: string; callback_data: string };
   region?: string;
   messageId?: number;
 };
@@ -108,6 +113,7 @@ function photoButtons(results: PhotoResult[]): Buttons {
     if (r.match) return [{ text: "Review #" + r.number, callback_data: "match:choose:" + r.match.id }];
     if (r.status === "pending" && r.messageId) {
       const skip = { text: "Skip #" + r.number, callback_data: "drop-photo:" + r.messageId };
+      if (r.offer) return [{...r.offer, text: r.offer.text + " for #" + r.number}, skip];
       if (r.retryRead) return [{text:"Recheck #" + r.number, callback_data:"review-photo:"+r.messageId},skip];
       return r.approval ? [{ text: "Save #" + r.number, callback_data: "approve-photo:" + r.approval }, skip] : [skip];
     }
@@ -176,6 +182,7 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
   const messages: string[] = [];
   if (waiting) messages.push("Still processing " + waiting + (waiting === 1 ? " receipt." : " receipts."));
   if (single) open.push(single);
+  const { trips } = await getPreferences(store);
   const results = open.map(
     (d): PhotoResult => ({
       number: d.number,
@@ -183,12 +190,13 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
       label: d.label,
       status: "pending",
       question: d.pending.question,
+      offer: currencyOffer(d.pending, trips),
       approval: d.pending.approval,
       retryRead: d.pending.retryRead,
     }),
   );
   const reminder = open.length === 2 ? await pairReminder(store, open) : undefined;
-  if (reminder) messages.push(reminder);
+  if (reminder) { messages.push(reminder); for (const r of results) delete r.offer; }
   else for (const r of results) messages.push("#" + r.number + (r.label ? " · " + r.label : "") + " — " + r.question);
   const matches = await openMatches(store);
   if (matches.length) {
@@ -205,11 +213,22 @@ async function manageDrafts(env: Env, store: DurableObjectStorage, message: Mess
 }
 
 export async function queueDraftReply(env: Env, store: DurableObjectStorage, id: number, message: Message) {
-  if (!message.text && !/^(?:(?:drop|review|approve)-photo|photo-choice|pair-photos):/.test(message.action ?? "")) return false;
+  if (!message.text && !/^(?:(?:drop|review|approve)-photo|photo-choice|photo-code|pair-photos):/.test(message.action ?? "")) return false;
   const open = await openDrafts(store);
   if (message.action?.startsWith("drop-photo:") || /^\/pending(?:@\w+)?\s*$/i.test(message.text?.trim() ?? "")) {
     await manageDrafts(env, store, message, open);
     return true;
+  }
+  if (message.action?.startsWith("photo-code:")) {
+    const { trips } = await getPreferences(store);
+    const target = open.find(d => currencyOffer(d.pending, trips)?.callback_data === message.action);
+    if (!target) return false; // The standalone draft or an expired button is handled in handleMessage.
+    if (await pairReminder(store,open)) {
+      await manageDrafts(env, store, message, open);
+      return true;
+    }
+    message = {...message, action:undefined, text:message.action.split(":").at(-1),
+      reply_to_message:{message_id:target.messageId}};
   }
   const pair = message.action?.match(/^pair-photos:(\d+):(\d+)$/);
   if (pair) {
@@ -254,6 +273,7 @@ export async function queueDraftReply(env: Env, store: DurableObjectStorage, id:
     await sendMessage(env.TELEGRAM_BOT_TOKEN, message.chat.id, text);
     return true;
   }
+  if (await repliedEntries(store, message.reply_to_message?.message_id)) return false;
   const resolved = !selected && (open.length || message.action?.startsWith("photo-choice:"))
     ? await currencyChoice(env,store,message,open) : undefined;
   if (resolved === true) return true;
@@ -266,11 +286,7 @@ export async function queueDraftReply(env: Env, store: DurableObjectStorage, id:
   const target = recheck?.[1] ? open.find(d => d.number === Number(recheck[1])) : open.length === 1 ? open[0] : undefined;
   const answers = selected ? [{ number: selected.number, quote: "/recheck", approval }]
     : recheck ? (target ? [{ number: target.number, quote: "/recheck" }] : [])
-    : resolved ?? await routePhotoReply(env, message, open).catch(() => {
-    // Leave every draft intact when the router cannot establish a safe match.
-    console.warn("Could not match the reply to a receipt draft");
-    return [];
-  });
+    : resolved ?? await routePhotoReply(env, message, open);
   if (!answers) return false;
   if (!answers.length) {
     if (open.length === 2 && await pairReminder(store, open)) {
@@ -294,7 +310,7 @@ export async function queueDraftReply(env: Env, store: DurableObjectStorage, id:
   }
   if (!approval && answers.some(answer => {
     const pending=open.find(d=>d.number===answer.number)?.pending;
-    return pending?.secondPhoto || (pending?.retryRead && answer.quote !== "/recheck");
+    return pending?.secondPhoto || ((pending?.approval || pending?.retryRead) && answer.quote !== "/recheck");
   })) {
     await manageDrafts(env,store,message,open);
     return true;
@@ -365,7 +381,8 @@ export function batchSummary(results: PhotoResult[]) {
   }
   if (questions.size) {
     lines.push("", ...(reviewing ? [] : ["Still open"]), ...[...questions].map(([q, refs]) => refs.join(", ") + " — " + q));
-    if (results.some(r=>r.status==="pending" && !r.retryRead && !r.approval && !r.question?.includes("/combine")))
+    const waiting = results.filter(r=>r.status==="pending" && !r.retryRead && !r.approval && !r.question?.includes("/combine"));
+    if (waiting.length > 1)
       lines.push("Reply to a photo or answer by number. For one currency, send “all” and its code.");
     if (results.filter(r => r.status === "pending" && !r.approval).length === 2 && !results.some(r=>r.question?.includes("/combine")))
       lines.push("One long receipt? Tap Review as one receipt or send /combine with the currency code.");
@@ -387,6 +404,7 @@ async function sendSummary(env: Env, store: DurableObjectStorage, batch: Batch) 
     if (open.length === 2 && open.every(d => results.some(r => r.messageId === d.messageId))) {
       const suggestion = await suggestPair(env, store, open, !!batch.group);
       if (suggestion) {
+        for (const result of results) delete result.offer;
         const context = results.some(r => r.resumed) ? "Already open · #" + open[0]!.number + ", #" + open[1]!.number + "\n" : "";
         text = context + suggestion;
       }
@@ -399,14 +417,19 @@ async function sendSummary(env: Env, store: DurableObjectStorage, batch: Batch) 
   }
   if (!batch.summaryFailures)
     await saveTurn(store, key, conversation, "Submitted " + results.length + " receipts", text);
+  const sentIds: number[] = [];
   await sendMessage(env.TELEGRAM_BOT_TOKEN, id, text, {
-    throwOnError: true,
+    throwOnError: true, sentIds,
     buttons: batch.albumReview && results.length === 1 && results[0]?.approval
       ? [[{text:"Save one receipt", callback_data:"approve-photo:"+results[0].approval},
           {text:"Skip", callback_data:"drop-photo:"+results[0].messageId}]]
       : photoButtons(results),
     bold: [text.split("\n")[0]!, "Still open"],
   });
+  for (const result of results) {
+    if (result.messageId && result.entryIds) await rememberReply(store,
+      results.length === 1 ? [result.messageId, ...sentIds] : [result.messageId], result.entryIds);
+  }
 }
 
 export type ProcessPhoto = (message: Message, run?: PhotoRun) => Promise<void>;

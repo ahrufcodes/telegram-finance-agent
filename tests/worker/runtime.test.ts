@@ -4,6 +4,7 @@ import { runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decision, item } from "../fixtures";
 import { todayInKigali } from "../../src/fx";
+import { calendarDate } from "../../src/calendar";
 import { monthQuery, runScheduledDigests } from "../../src/digests";
 
 // All external services are fake. These tests exercise the actual Worker and SQLite-backed DO.
@@ -33,6 +34,8 @@ beforeEach(async()=>{
     await state.storage.deleteAlarm();
     await state.storage.deleteAll();
   });
+  // KV is also shared between cases. Do not let a previous check-in suppress this one.
+  for (const { name } of (await env.KV.list({prefix:"digest:"})).keys) await env.KV.delete(name);
   buttons = []; highlights = []; photo = undefined;
   jointResponses = []; pairReads = []; scopeReplies = [];
   visionResults = []; photoPrompts = []; summaryFailures = 0;
@@ -52,7 +55,7 @@ beforeEach(async()=>{
       }
       buttons = message.reply_markup?.inline_keyboard.flat().map((b: {callback_data:string}) => b.callback_data) ?? [];
       highlights = message.entities?.map((e:{offset:number;length:number}) => message.text.slice(e.offset, e.offset + e.length)) ?? [];
-      delivered.push(message.text);return Response.json({ok:true});
+      delivered.push(message.text);return Response.json({ok:true,result:{message_id:700000+delivered.length}});
     }
     if (url.endsWith("/sendPhoto")) {
       const image = (init?.body as FormData).get("photo") as File;
@@ -233,7 +236,7 @@ async function chat(id: number, text: string, model?: unknown) {
 }
 
 it("tracks a Saudi trip across chat turns and warns once at each daily threshold", async () => {
-  const today = todayInKigali();
+  const today = calendarDate(Date.now(), "Asia/Riyadh");
   const trip = { action: "start_trip", name: "Saudi Arabia", currency: "SAR", from: today, to: today };
   expect(await chat(4001, "I'm in Saudi Arabia through today", decision({
     intent: "settings", settings: trip, items: [],
@@ -258,7 +261,11 @@ it("tracks a Saudi trip across chat turns and warns once at each daily threshold
   expect(await chat(4008, "How much did I spend on my Saudi trip?", decision({
     intent: "query", query: { ...decision().query, trip: "Saudi Arabia", currency: "SAR" },
   }))).toContain("155.00 SAR");
-  expect(await chat(4009, "/month")).toContain("Transport — 62,000 RWF (3)");
+  expect(await chat(4009, "/month")).toContain("Transport — 155.00 SAR (3)");
+  expect(await chat(4014, "/today")).toContain("about 155.00 SAR");
+  expect(await chat(4015, "/digest")).toContain("155.00 SAR");
+  await runScheduledDigests(env);
+  expect(delivered.some(t => t.includes("Your day") && t.includes("155.00 SAR"))).toBe(true);
   await chat(4010, "/trip off");
   await chat(4011, "/budget off");
   expect(await chat(4012, "taxi 500 by MoMo", purchase(500, "momo"))).toContain("500 RWF · MoMo");
@@ -267,9 +274,9 @@ it("tracks a Saudi trip across chat turns and warns once at each daily threshold
 });
 
 it("keeps the trip and original quote when changing the payment method", async () => {
-  await chat(4101, `/trip SAR ${todayInKigali()} Saudi Arabia`);
+  await chat(4101, `/trip SAR ${calendarDate(Date.now(), "Asia/Riyadh")} Saudi Arabia`);
   await chat(4102, "coffee 12", decision({
-    items: [{ ...item("coffee", 12, "DEFAULT"), expense_date: todayInKigali() }],
+    items: [{ ...item("coffee", 12, "DEFAULT"), expense_date: calendarDate(Date.now(), "Asia/Riyadh") }],
   }));
   await chat(4103, "actually that was a bank transfer", decision({
     intent: "edit", edit: { ...decision().edit, payment_method: "transfer" }, target_row: 2,
@@ -896,7 +903,9 @@ it("records a fully discounted unit at zero without asking about it or charging 
   expect(saved.slice(1).map(row=>row[5])).toEqual([25,0,12.5]);
   expect(delivered.at(-1)).toContain("37.50 SAR");
   expect(delivered.at(-1)).not.toContain("?");
-  decisions.push(decision({items:[promotionalItems[0],promotionalItems[2]]}));
+  // Both the first read and the retry missed the free line.
+  const missingFree = decision({items:[promotionalItems[0],promotionalItems[2]]});
+  decisions.push(missingFree, missingFree);
   await sendPhoto(12202,"resized-stationery");
   expect(appends).toBe(1);
   expect(delivered.at(-1)).toContain("previous entry");
@@ -1661,4 +1670,203 @@ describe("Google Sheets failures in Telegram", () => {
     expect(visionCalls).toBe(0);
     expect(pairReads).toHaveLength(0);
   });
+});
+
+async function replyTo(id: number, target: number, text: string, model?: unknown) {
+  const update = request(id, text);
+  const body = await update.json<{ message: Record<string, unknown> }>();
+  body.message.reply_to_message = { message_id: target };
+  if (model) decisions.push(model);
+  await exports.default.fetch(new Request(update.url, {
+    method: "POST", headers: update.headers, body: JSON.stringify(body),
+  }));
+  return delivered.at(-1);
+}
+
+describe("Telegram replies bound to the original purchase", () => {
+  const correction = (target_row: number) => decision({
+    intent: "edit", target_row, items: [], edit: { ...decision().edit, amount: 18 },
+  });
+
+  it("answers about the quoted purchase and corrects only that purchase, even after a re-sort", async () => {
+    await chat(20001, "tea 12 SAR", decision({ items: [item("Tea", 12, "SAR")] }));
+    await chat(20002, "cab 30 SAR", decision({ items: [item("Cab", 30, "SAR")] }));
+    const lookup = await replyTo(20003, 700001, "how much was this?", decision({
+      intent: "query", items: [], query: { ...decision().query, window: "replied", view: "lookup" },
+    }));
+    expect(lookup).toContain("Tea");
+    expect(lookup).not.toContain("Cab");
+    // A wrong model target should never fall through to the newest expense.
+    await replyTo(20004, 700001, "actually 18", correction(3));
+    expect(saved.slice(1).map(r => r[5])).toEqual([12, 30]);
+    saved = [saved[0]!, saved[2]!, saved[1]!];
+    await replyTo(20005, 20001, "was 18 actually", correction(3));
+    expect(saved.slice(1).map(r => [r[2], r[5]])).toEqual([["Cab", 30], ["Tea", 18]]);
+    expect(appends).toBe(2);
+  });
+
+  it("refuses to undo or edit a replacement row through a stale or unrecognized reply", async () => {
+    await chat(20101, "bread 2000");
+    await chat(20102, "/undo");
+    await chat(20103, "taxi 500");
+    expect(await replyTo(20104, 700001, "change to 18")).toContain("removed");
+    expect(await replyTo(20105, 700001, "/undo")).toContain("Nothing removed");
+    expect(await replyTo(20106, 123, "/undo")).toContain("Nothing removed");
+    await replyTo(20107, 123, "change to 18", correction(2));
+    expect(saved.slice(1).map(r => [r[2], r[5]])).toEqual([["taxi", 500]]);
+  });
+
+  it("scopes a reply to the quoted photo in a batch without needing stored images", async () => {
+    decisions.push(decision({items:[item("Tea", 10,"SAR")]}), decision({items:[item("Bread", 5,"SAR")]}));
+    await queuePhoto(20201, "tea-bill");
+    await queuePhoto(20202, "bread-bill");
+    await drainPhotos();
+    const answer = await replyTo(20203, 20201, "how much was this?", decision({
+      intent: "query", items: [], query: { ...decision().query, window: "replied", view: "lookup" },
+    }));
+    expect(answer).toContain("Tea");
+    expect(answer).not.toContain("Bread");
+    expect(appends).toBe(2);
+  });
+});
+
+it("keeps a caption asking for information read-only until its specific preview is approved", async () => {
+  visionText = "RECEIPT_CURRENCY: SAR\nPAID_TOTAL: 24\nFruit 24";
+  decisions.push(decision({ items: [item("Fruit", 24, "SAR")] }));
+  await sendPhoto(20301, "fresh", "How much is this?");
+  expect(delivered.at(-1)).toContain("24.00 SAR");
+  const approval = buttons.find(b => b.startsWith("approve-photo:"))!;
+  expect(approval).toBeTruthy();
+  expect(appends).toBe(0);
+  await tap(20302, approval);
+  await tap(20303, approval);
+  expect(appends).toBe(1);
+});
+
+it("rechecks a lost free line and shows a preview if it is still missing", async () => {
+  visionText = promoText;
+  const partial = decision({items:[promotionalItems[0],promotionalItems[2]]});
+  decisions.push(partial, partial);
+  await sendPhoto(20401, "notebooks");
+  expect(delivered.at(-1)).toContain("free item");
+  expect(delivered.at(-1)).toContain("37.50 SAR");
+  expect(appends).toBe(0);
+  expect(photoPrompts).toHaveLength(2);
+});
+
+it("keeps a cropped fragment out of an answer to the only currency question", async () => {
+  visionResults = [unknownShop + "\nRECEIPT_SECTION: PARTIAL\nSoap", unknownShop + "\nRice 14"];
+  decisions.push(incomplete("Rice", 14));
+  await queuePhoto(20501, "cut-off");
+  await queuePhoto(20502, "whole");
+  await drainPhotos();
+  await chat(20503, "SAR");
+  await drainPhotos();
+  expect(saved.slice(1).map(r => r.slice(4,6))).toEqual([["SAR",14]]);
+  expect(await chat(20504, "/pending")).toContain("#1");
+});
+
+it("rejects a model's attempt to assign a reaction to every open photo, then accepts a real shared code", async () => {
+  visionText = unknownShop;
+  decisions.push(incomplete("Books", 10), incomplete("Pens", 5));
+  await queuePhoto(20601, "books");
+  await queuePhoto(20602, "pens");
+  await drainPhotos();
+  decisions.push({ intent:"answer", answers: [1,2].map(number=>({ number, quote:"BRILLIANT", kind:"",currency:"" })) },
+    decision({intent:"chat",items:[],reply:"Glad it helped."}));
+  expect(await chat(20603, "BRILLIANT")).toBe("Glad it helped.");
+  expect(appends).toBe(0);
+  await chat(20604, "Those two purchases were in SAR", {
+    intent:"answer", answers:[1,2].map(number=>({number, quote:"SAR", kind:"currency", currency:"SAR"})),
+  });
+  await drainPhotos();
+  expect(saved.slice(1).map(r => r.slice(4,6))).toEqual([["SAR",10],["SAR",5]]);
+});
+
+it("offers the trip currency on an unmarked receipt but waits for the tap and ignores a replay", async () => {
+  const day = calendarDate(Date.now(), "Asia/Riyadh");
+  const end = new Date(Date.parse(day) + 2 * 86400000).toISOString().slice(0, 10);
+  await chat(20700, `/trip SAR ${end} Saudi Arabia`);
+  expect(await chat(20701, "/trip")).toContain("Riyadh");
+  visionText = unknownShop + "\nPAID_TOTAL: 24\nLunch 24";
+  const purchase = decision({items:[{...item("Lunch",24,"DEFAULT"),expense_date:day}]});
+  decisions.push(purchase);
+  await sendPhoto(20702, "unclear-location");
+  const offer = buttons.find(b=>b.startsWith("photo-code:"))!;
+  expect(offer).toMatch(/:SAR$/);
+  expect(appends).toBe(0);
+  await tap(20703, offer);
+  expect(saved[1]?.slice(4,6)).toEqual(["SAR",24]);
+  await tap(20704, offer);
+  expect(appends).toBe(1);
+  expect(delivered.at(-1)).toContain("out of date");
+  expect(visionCalls).toBe(1);
+});
+
+it("binds a currency tap to one unmarked photo and never suggests overriding conflicting evidence", async () => {
+  const day = calendarDate(Date.now(), "Asia/Riyadh");
+  const end = new Date(Date.parse(day) + 2 * 86400000).toISOString().slice(0, 10);
+  await chat(20800, `/trip SAR ${end} Saudi Arabia`);
+  visionResults = [unknownShop, "RECEIPT_CURRENCY: MULTIPLE"];
+  decisions.push(...["Milk","Water"].map(name=>decision({items:[{...item(name,5,"DEFAULT"),expense_date:day}]})));
+  await queuePhoto(20801, "unmarked");
+  await queuePhoto(20802, "conflicting");
+  await drainPhotos();
+  const offers = buttons.filter(b=>b.startsWith("photo-code:"));
+  expect(offers).toHaveLength(1);
+  await tap(20803, offers[0]!);
+  await drainPhotos();
+  expect(saved.slice(1).map(r=>[r[2],r[4],r[5]])).toEqual([["Milk","SAR",5]]);
+  expect(await chat(20804,"/pending")).toContain("Water");
+});
+
+it("keeps an inspection read-only through currency clarification, even after the reply changes topics", async () => {
+  visionText = unknownShop + "\nPAID_TOTAL: 24\nFruit 24";
+  decisions.push(incomplete("Fruit", 24));
+  await sendPhoto(20901, "basket", "How much is that?");
+  expect(appends).toBe(0);
+  expect(await chat(20902, "/today")).toContain("Nothing logged");
+  expect(await chat(20903, "SAR")).toContain("Nothing saved yet");
+  expect(appends).toBe(0);
+  expect(buttons.some(b => b.startsWith("approve-photo:"))).toBe(true);
+});
+
+it("shows original currency totals if the requested reporting currency has no rate",async()=>{
+  await chat(20911, "lunch 37.5 Saudi riyals and coffee 4 USD");
+  const report = await chat(20912, "how much in dirhams?", decision({
+    intent:"query", items:[], query:{...decision().query, currency:"AED"},
+  }));
+  expect(report).toContain("37.50 SAR");
+  expect(report).toContain("4.00 USD");
+  expect(report).toContain("couldn't convert the full total to AED");
+  expect(appends).toBe(1);
+});
+
+it("answers an inspection with the printed total when VAT and line amounts still disagree", async () => {
+  visionText = "MERCHANT_NAME: Sample Shop\nRECEIPT_CURRENCY: SAR\nPAID_TOTAL: 23\nFruit 20 VAT 3 net paid 23";
+  const incomplete = decision({items:[item("Fruit",20,"SAR")]});
+  decisions.push(incomplete, incomplete);
+  await sendPhoto(20921, "vat", "How much is this?");
+  expect(appends).toBe(0);
+  expect(delivered.at(-1)).toContain("23.00 SAR");
+  expect(delivered.at(-1)).toContain("printed total");
+  await tap(20922, buttons.find(b=>b.startsWith("approve-photo:"))!);
+  expect(saved.slice(1).map(r=>[r[2],r[4],r[5]])).toEqual([["Sample Shop","SAR",23]]);
+});
+
+it("reconsiders a redundant trip currency question without automatically promoting a tentative purchase", async () => {
+  const day = calendarDate(Date.now(), "Asia/Riyadh");
+  await chat(20931, `/trip SAR ${day} Saudi Arabia`);
+  const items = [ { ...item("Mugs",14,"SAR"), expense_date:day, unit_price:7, unit_count:2 },
+    { ...item("Coasters",12,"DEFAULT"), expense_date:day, unit_price:4, unit_count:3 }];
+  const uncertain = decision({ intent:"ask", items, reply:"Which currency for the coasters?" });
+  const line = "2 mugs 7 SAR each, 3 coasters 4 each";
+  decisions.push(uncertain,uncertain);
+  expect(await chat(20932, line)).toContain("Which currency");
+  expect(appends).toBe(0);
+  await chat(20933, "/cancel");
+  decisions.push(uncertain,decision({items}));
+  await chat(20934, line);
+  expect(saved.slice(1).map(r=>r.slice(4,6))).toEqual([["SAR",14],["SAR",12]]);
+  expect(appends).toBe(1);
 });

@@ -1,5 +1,5 @@
 import type { ExpenseQuery } from "./types";
-const TZ = "Africa/Kigali";
+import { todayLocal } from "./calendar";
 
 export const isIsoDate = (value: unknown): value is string => {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -7,13 +7,7 @@ export const isIsoDate = (value: unknown): value is string => {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 };
 
-const formatDay = (date: Date): string =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: TZ,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+const formatDay = (date: Date) => date.toISOString().slice(0, 10);
 
 /** Google Sheets / Excel day-0 is 1899-12-30 (UTC). */
 const SHEETS_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
@@ -45,50 +39,19 @@ export const sheetDateCellToIso = (value: unknown): string => {
   return raw;
 };
 
-/** Calendar day in Kigali shifted by whole days from today. */
-export const kigaliDayOffset = (daysAgo: number): string => {
-  // Approximate with UTC noon shift then format in Kigali — good enough for expense dating.
-  const now = new Date();
-  const shifted = new Date(now.getTime() - daysAgo * 24 * 60 * 60 * 1000);
-  return formatDay(shifted);
-};
-
-/** 0 = Sunday … 6 = Saturday in Africa/Kigali. */
-export const kigaliWeekday = (): number => {
-  const label = new Intl.DateTimeFormat("en-US", {
-    timeZone: TZ,
-    weekday: "short",
-  }).format(new Date());
-  const map: Record<string, number> = {
-    Sun: 0,
-    Mon: 1,
-    Tue: 2,
-    Wed: 3,
-    Thu: 4,
-    Fri: 5,
-    Sat: 6,
-  };
-  return map[label] ?? 0;
-};
-
-/** Monday (YYYY-MM-DD) of the current Kigali week. */
-export const startOfKigaliWeek = (): string => {
-  const wd = kigaliWeekday();
-  const daysFromMonday = wd === 0 ? 6 : wd - 1;
-  return kigaliDayOffset(daysFromMonday);
-};
-
-/** Stable id for the current Mon–Sun Kigali week (Monday date). */
-export const kigaliWeekId = (): string => startOfKigaliWeek();
-
+// Shift civil dates, never instants across daylight-saving transitions.
+export const localDayOffset = (daysAgo: number): string =>
+  formatDay(new Date(Date.parse(todayLocal()) - daysAgo * 86400000));
+export const localWeekday = () => new Date(todayLocal()).getUTCDay();
+export const startOfLocalWeek = () => localDayOffset((localWeekday()+6)%7);
 
 export const relativeDateHints = (): string => {
-  const today = kigaliDayOffset(0);
-  const yesterday = kigaliDayOffset(1);
-  const twoDaysAgo = kigaliDayOffset(2);
-  const threeDaysAgo = kigaliDayOffset(3);
-  const weekAgo = kigaliDayOffset(7);
-  const twoWeeksAgo = kigaliDayOffset(14);
+  const today = localDayOffset(0);
+  const yesterday = localDayOffset(1);
+  const twoDaysAgo = localDayOffset(2);
+  const threeDaysAgo = localDayOffset(3);
+  const weekAgo = localDayOffset(7);
+  const twoWeeksAgo = localDayOffset(14);
   return [
     `today=${today}`,
     `yesterday=${yesterday}`,
@@ -209,15 +172,15 @@ export const captionOverridesDate = (caption: string): boolean => {
 
 /** Exact calendar windows for spending queries, distinct from a vague purchase date. */
 export const queryDateHints = (): string => {
-  const day = formatDay(new Date());
+  const day = todayLocal();
   const date = new Date(`${day}T12:00:00Z`);
   const year = date.getUTCFullYear(), month = date.getUTCMonth();
   const iso = (value: Date): string => value.toISOString().slice(0, 10);
   const monthDay = (offset: number, d: number): string => iso(new Date(Date.UTC(year, month + offset, d, 12)));
-  const monday = new Date(`${startOfKigaliWeek()}T12:00:00Z`);
+  const monday = new Date(`${startOfLocalWeek()}T12:00:00Z`);
   const shift = (n: number): string => iso(new Date(monday.getTime() + n * 86400000));
   return JSON.stringify({
-    today: day, recently: [kigaliDayOffset(29), day],
+    today: day, recently: [localDayOffset(29), day],
     thisWeek: [shift(0), shift(6)], lastWeek: [shift(-7), shift(-1)],
     thisMonth: [monthDay(0, 1), monthDay(1, 0)], lastMonth: [monthDay(-1, 1), monthDay(0, 0)],
     thisYear: [`${year}-01-01`, `${year}-12-31`],

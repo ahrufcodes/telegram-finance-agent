@@ -1,9 +1,11 @@
+import { rememberReply, repliedEntries } from "./reply-context";
+import { todayLocal, zoneLabel } from "./calendar";
 import { followUps, followUpQuery, spendingBrief, throughToday } from "./briefing";
 import { moneyAction, splitChangeAllowed, splitShare, type FinanceRequest } from "./finance";
 import { scheduleAction, pendingPayment, reminderAction } from "./reminders";
 import { reportPeriod, spendingReport } from "./reports";
 import { buildOnDemandDigest, dailyBrief, monthQuery } from "./digests";
-import { convertAmounts, getDailyFx, ratePerUsd, todayInKigali } from "./fx";
+import { convertAmounts, getDailyFx, ratePerUsd } from "./fx";
 import { formatLogged, formatLoggedMany, formatUpdated } from "./format";
 import { resumePhoto } from "./photo-recovery";
 import type { PhotoRun } from "./photo-batches";
@@ -12,7 +14,7 @@ import { parseExpenseText } from "./parse";
 import { loadPeopleMap, mergePeopleMaps, type PeopleMap } from "./people";
 import { answerExpenseQuery, filterExpenses, listedEntries, queryNeedsExchangeRate } from "./queries";
 import { withoutInvoice, receiptDetails, type ReceiptDetails } from "./receipt-currency";
-import { reviewReceipt } from "./receipt-review";
+import { currencyOffer, receiptPreview, reviewReceipt } from "./receipt-review";
 import { confirmedMatch, loadMatch, rememberMatch, matchButtons, matchKey, matchQuestion, originalSummary, proposeMatch, type MatchDraft } from "./receipt-matches";
 import { duplicateWarning, receiptHash, receiptId, receiptIdentity } from "./receipts";
 import { applySettings, budgetAlert, getPreferences, settingsCommand, tripOn } from "./settings";
@@ -52,6 +54,9 @@ export async function handleMessage(
   // Captions and answers belonging to a receipt must never run standalone bot commands.
   let input = image || voice || run ? "" : (message.text ?? message.caption ?? "").trim();
   const action = message.action;
+  const targetIds = !image && !run ? await repliedEntries(storage, message.reply_to_message?.message_id) : undefined;
+  let confirmedIds: string[] | undefined;
+  let confirmedPhoto: number | undefined;
   if (action === "today") input = "/today";
   if (conversation.editEntry && conversation.editEntry.expiresAt < Date.now()) delete conversation.editEntry;
   const command = input.split(/\s/)[0]?.toLowerCase().split("@")[0];
@@ -65,7 +70,14 @@ export async function handleMessage(
     // The draft retains the extraction while needed. Keep the OCR transcript
     // out of unrelated future chat prompts and the long-lived conversation.
     await saveTurn(storage, key, conversation, image ? "Sent a receipt photo" : input, text);
-    await sendMessage(env.TELEGRAM_BOT_TOKEN, chatId, text, { throwOnError: true, ...(buttons && { buttons }), ...(bold?.length && { bold }) });
+    const sentIds: number[] = [];
+    await sendMessage(env.TELEGRAM_BOT_TOKEN, chatId, text, { throwOnError: true,
+      ...(confirmedIds && {sentIds}), ...(buttons && { buttons }), ...(bold?.length && { bold }) });
+    if (confirmedIds) {
+      if (!action) sentIds.push(message.message_id);
+      if (confirmedPhoto) sentIds.push(confirmedPhoto);
+      await rememberReply(storage, sentIds, confirmedIds);
+    }
   };
   const pendingPhoto = conversation.pending?.receiptFileId || conversation.pending?.receiptId ? conversation.pending : undefined;
   const recheck = async () => {
@@ -138,13 +150,18 @@ export async function handleMessage(
   const report = async (rows: SheetExpenseRow[], query: ExpenseQuery, template = "") => {
     const visual = query.view === "chart" || query.view === "insights";
     const q = visual ? reportPeriod(query) : throughToday(query);
-    const fx = queryNeedsExchangeRate(rows, q) ? await getDailyFx(env.KV) : undefined;
-    if (fx && !ratePerUsd(q.currency, fx)) { await reply(`No exchange rate available for ${q.currency}.`); return; }
+    const needsFx = queryNeedsExchangeRate(rows, q);
+    const fx = needsFx ? await getDailyFx(env.KV).catch(() => undefined) : undefined;
     conversation.lastQuery = q;
     conversation.lastListedRows = q.view === "list" || q.view === "lookup"
       ? listedEntries(filterExpenses(rows, q), q.view).map(row => row.rowNumber) : undefined;
     if (conversation.pending?.kind === "query") delete conversation.pending;
     const buttons = followUps(conversation, q, rows);
+    if (needsFx && (!fx || !ratePerUsd(q.currency, fx))) {
+      const totals = answerExpenseQuery(rows, { ...q, view: "currencies" });
+      await reply(totals + "\nI couldn't convert the full total to " + q.currency + " right now.", "query", buttons);
+      return;
+    }
     if (!visual) {
       if (!q.compareFrom && q.from && q.to && (q.view === "total" || q.view === "categories")) {
         const brief = spendingBrief(rows, q, fx);
@@ -183,7 +200,7 @@ export async function handleMessage(
       'Set /wallets with “I have 2,000 SAR cash and 500 USD in my bank.” Try “exchanged 100 USD cash for 374 SAR cash.”',
       '“Received $3,000 salary” → /income. “I lent Casey 200 SAR” → /debts. “I paid dinner 180 SAR split three ways” logs your share.',
       '“I want to save $10,000 for travel by June” and “I set aside $100 for travel” → /goals.',
-      '“Track Netflix $10 monthly on the 5th” → /subscriptions. “Remind me to pay rent every 1st” → /reminders. Times use Kigali.',
+      `“Track Netflix $10 monthly on the 5th” → /subscriptions. “Remind me to pay rent every 1st” → /reminders. Times use ${zoneLabel()}.`,
       '/chart shows spending by category. /insights compares periods. /undo_money reverses the last wallet, income, loan or savings message.',
       "/banter shows your preference. Use /banter on or /banter off.",
       "/pending shows unfinished receipts and possible duplicates. Try “all CAD” for a shared currency, /recheck to reread a photo or /combine CAD for two sections of one bill.",
@@ -198,11 +215,13 @@ export async function handleMessage(
     await reply("Okay, I've dropped that request. Your saved expenses are unchanged.");
     return;
   }
+  const prefs = await getPreferences(storage);
+  const reporting = tripOn(prefs.trips, todayLocal())?.currency ?? "RWF";
   if (command === "/today") {
-    const date = todayInKigali();
-    conversation.lastQuery = { from: date, to: date, category: "", person: "", search: "", currency: "RWF", view: "total" };
+    const date = todayLocal();
+    conversation.lastQuery = { from: date, to: date, category: "", person: "", search: "", currency: reporting, view: "total" };
     const rows = await listExpenseRows(env);
-    const brief = await dailyBrief(env, rows, { budget: (await getPreferences(storage)).budget, agenda: "" }, true);
+    const brief = await dailyBrief(env, rows, { budget: prefs.budget, agenda: "", currency: reporting }, true);
     delete conversation.lastListedRows;
     await reply(brief.text, "query", followUps(conversation, conversation.lastQuery, rows), brief.bold);
     return;
@@ -218,13 +237,13 @@ export async function handleMessage(
     return;
   }
   if (command === "/month" || command === "/insights" || command === "/chart") {
-    const query = monthQuery(args || todayInKigali().slice(0, 7));
+    const query = monthQuery(args || todayLocal().slice(0, 7));
     if (!query) { await reply(`Use ${command} or ${command} YYYY-MM.`); return; }
+    query.currency = reporting;
     if (command !== "/month") query.view = command === "/chart" ? "chart" : "insights";
     await report(await listExpenseRows(env), query);
     return;
   }
-  const prefs = await getPreferences(storage);
   const settings = async (request: SettingAction | string, rows?: SheetExpenseRow[]) => {
     if (typeof request === "string") { await reply(request); return; }
     const needsRows = request.action === "show_budget" || request.action === "set_budget";
@@ -244,6 +263,10 @@ export async function handleMessage(
   const undo = async (id?: string) => {
     const rows = await listExpenseRows(env);
     const target = rows.at(-1);
+    if (message.reply_to_message && (targetIds?.length !== 1 || target?.entryId !== targetIds[0])) {
+      await reply("That reply doesn’t identify the single latest expense. Nothing removed.");
+      return;
+    }
     if (!target || (id && target.entryId !== id)) {
       await reply(id ? "That entry is no longer the latest expense. Nothing removed." : "There's nothing saved to undo.");
       return;
@@ -319,7 +342,15 @@ export async function handleMessage(
     input = "Save this receipt as a separate purchase";
   }
   const payment = action?.startsWith("paid:") ? await pendingPayment(storage, action) : undefined;
-  if (action && !payment && !approve && !separate) { await reply("That button is no longer active."); return; }
+  const useCode = action?.startsWith("photo-code:");
+  if (useCode) {
+    if (currencyOffer(pendingPhoto, prefs.trips)?.callback_data !== action) {
+      await reply("That currency choice is out of date. Check /pending. Nothing changed.");
+      return;
+    }
+    input = action!.split(":").at(-1)!;
+  }
+  if (action && !useCode && !payment && !approve && !separate) { await reply("That button is no longer active."); return; }
   if (payment) input = "Confirmed payment for " + payment.item.description;
   if (command === "/undo" || /^undo[.!]?$/i.test(input)) {
     await undo();
@@ -390,10 +421,15 @@ export async function handleMessage(
     await reply("The selected expense is no longer available. Nothing changed.");
     return;
   }
+  const repliedRows = targetIds && rows.filter(row => row.entryId && targetIds.includes(row.entryId));
+  if (targetIds && repliedRows?.length !== targetIds.length) {
+    await reply("That saved purchase changed or was removed. Nothing changed. Ask me to list the entries again.");
+    return;
+  }
   const references = conversation.lastQuery ? filterExpenses(rows, conversation.lastQuery)
     .sort((a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.rowNumber - a.rowNumber).slice(0, 20) : [];
   const savedReferences = rows.filter(row => conversation.lastSavedRows?.includes(row.rowNumber));
-  const recentRows = [...new Map([...rows.slice(-20), ...references, ...savedReferences, ...(selected ? [selected] : [])].map(row => [row.rowNumber, row])).values()];
+  const recentRows = [...new Map([...rows.slice(-20), ...references, ...savedReferences, ...(repliedRows ?? []), ...(selected ? [selected] : [])].map(row => [row.rowNumber, row])).values()];
   const learnedKey = `people:${message.from!.id}`;
   if (!separate) clearPaymentPrompts(conversation, input);
   const personalContext = !separate && !run && !image && !conversation.pending?.receiptId && !payment;
@@ -412,10 +448,15 @@ export async function handleMessage(
     edit: null, ask: null, people: [],
   } : await parseExpenseText(env.OPENAI_API_KEY, input, knownPeople, {
     banter: personalContext && prefs.banter !== false && !conversation.pending && !conversation.editEntry,
-    conversation, recentRows: run ? [] : recentRows, receipt: Boolean(image), receiptDetails: details,
+    conversation: repliedRows ? { ...conversation, pending: undefined } : conversation,
+    repliedRows, recentRows: run ? [] : recentRows, receipt: Boolean(image), receiptDetails: details,
     availableTags: [...new Set([...rows].reverse().flatMap(row => row.tags))].slice(0, 400),
     trips: prefs.trips, savedTrips: [...new Set(rows.flatMap(row => row.trip ? [row.trip] : []))],
   });
+  if (!run && !targetIds && message.reply_to_message && decision.intent === "edit") {
+    await reply("I can’t verify which entry that reply refers to. Ask me to list the expenses and select an entry to edit.");
+    return;
+  }
   if (decision.reviewReceipt) { await recheck(); return; }
   // Cropped item lists need a complete bill. Never post a fragment on its own.
   if (image && details?.partial && decision.intent === "log") {
@@ -474,13 +515,16 @@ export async function handleMessage(
       question, draft: decision, receiptId: photoHash, receiptFileId, receiptDetails: details, expiresAt: Date.now() + 30 * 60 * 1000,
       kind: decision.clarificationFor ?? (decision.items.length ? "log" : "chat"),
     };
+    const offer = currencyOffer(conversation.pending, prefs.trips);
     if (run) {
+      run.result.offer = offer;
       run.pending = conversation.pending;
       run.result.status = "pending";
       run.result.question = question.slice(0, 150);
       run.result.label = details?.merchant || decision.items[0]?.description.slice(0, 38) || run.result.label;
     }
     await reply(question, undefined, photoHash ? [[
+      ...(offer ? [offer] : []),
       { text: "Recheck photo", callback_data: "review-photo:" + conversation.pending.receiptMessageId },
     ]] : undefined);
     return;
@@ -543,6 +587,7 @@ export async function handleMessage(
     delete conversation.pending;
     delete conversation.editEntry;
     conversation.lastSavedRows = [target.rowNumber];
+    if (target.entryId) confirmedIds = [target.entryId];
     const alert = await budgetAlert(env, storage, prefs, rows.filter(row => row.rowNumber !== target.rowNumber), [updated], fx, true);
     await reply(formatUpdated(updated) + alert.text, "edit", updated.entryId ? expenseButtons(updated.entryId) : undefined);
     return;
@@ -562,18 +607,41 @@ export async function handleMessage(
       await reply(warning);
       return;
     }
-    if (receiptFileId) {
-      const card = await proposeMatch(env, storage, rows, receipt, receiptFileId, decision.items, second?.fileId);
-      if (card) {
-        if (decision.continuesReceipt || image) delete conversation.pending;
-        if (run) { run.result.status = "match"; run.result.match = card; }
-        await reply(matchQuestion(card), undefined, matchButtons(card));
-        return;
-      }
+  }
+  if (!approve && decision.previewOnly && photoHash && receiptFileId) {
+    const preview = receiptPreview({
+      saveAgain: explicitRepeat, priorText: image ? input : pendingPhoto!.priorText, draft:decision, question:"", receiptId:photoHash,
+      receiptFileId, receiptMessageId: image ? message.message_id : pendingPhoto!.receiptMessageId,
+      receiptDetails:details, expiresAt:Date.now()+30*60000, kind:"log",
+    }, decision);
+    if (run) {
+      run.pending = preview;
+      Object.assign(run.result, {status:"pending",question:preview.question,approval:preview.approval});
+    } else {
+      conversation.pending = preview;
+      await reply(preview.question, undefined, [[
+        {text:"Save",callback_data:"approve-photo:"+preview.approval},
+        {text:"Skip",callback_data:"drop-photo:"+preview.receiptMessageId},
+      ]]);
+    }
+    return;
+  }
+  if (receipt && !separate && !explicitRepeat && receiptFileId) {
+    const card = await proposeMatch(env, storage, rows, receipt, receiptFileId, decision.items, second?.fileId);
+    if (card) {
+      if (decision.continuesReceipt || image) delete conversation.pending;
+      if (run) { run.result.status = "match"; run.result.match = card; }
+      await reply(matchQuestion(card), undefined, matchButtons(card));
+      return;
     }
   }
   if (run?.source) run.source.stage="fx";
-  const fx = await getDailyFx(env.KV);
+  const fx = await getDailyFx(env.KV).catch(() => undefined);
+  if (!fx) {
+    if (run) run.result.status = "failed";
+    await reply("I couldn't get exchange rates. Nothing was saved. Please try again later.");
+    return;
+  }
   const missing = decision.items.find(item => item.currency && !ratePerUsd(item.currency, fx));
   if (missing) {
     await reply(`I couldn't get an exchange rate for ${missing.currency}. No expenses from this message were saved.`);
@@ -596,11 +664,14 @@ export async function handleMessage(
   if (separate) await storage.delete(matchKey(separate.card.id));
   mutation.started = true;
   conversation.lastSavedRows = await appendExpenseRows(env, converted);
+  confirmedIds = converted.map(row => row.entryId!);
+  if (decision.continuesReceipt) confirmedPhoto = pendingPhoto?.receiptMessageId;
   if (run) {
     const first = converted[0]!;
     run.result.status = "saved";
     run.result.label = details?.merchant || first.description.slice(0, 44) + (converted.length > 1 ? " + " + (converted.length - 1) : "");
     run.result.rows = conversation.lastSavedRows;
+    run.result.entryIds = confirmedIds;
     run.result.total = { amount: converted.reduce((sum, row) => sum + row.amountOriginal, 0), currency: first.currencyOriginal };
   }
   await payment?.complete();

@@ -1,5 +1,5 @@
+import { todayLocal } from "./calendar";
 import type { ConvertedRow, Currency, ExpenseDetails, PaymentMethod } from "./types";
-import { todayInKigali } from "./fx";
 
 export const paymentLabels: Record<PaymentMethod, string> = {
   cash: "Cash", card: "Card", momo: "MoMo", transfer: "Bank transfer",
@@ -12,7 +12,7 @@ export function paymentNote(row: ExpenseDetails & { currencyOriginal: Currency }
   return details.length ? ` · ${details.join(" · ")}` : "";
 }
 
-const dateNote = (date: string): string => date === todayInKigali() ? "" : ` on ${
+const dateNote = (date: string): string => date === todayLocal() ? "" : ` on ${
   new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", {
     day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
   })}`;
@@ -25,11 +25,11 @@ export const formatUpdated = (row: ConvertedRow): string =>
 
 /** Compact multi-item reply so receipt dumps fit in one Telegram message. */
 export const formatLoggedMany = (rows: ConvertedRow[]): string => {
-  const date = rows[0]?.expenseDate ?? "";
+  const date = rows.every(row => row.expenseDate === rows[0]?.expenseDate) ? rows[0]?.expenseDate : undefined;
   const totals = new Map<ConvertedRow["currencyOriginal"], number>();
   for (const row of rows) totals.set(row.currencyOriginal, (totals.get(row.currencyOriginal) ?? 0) + row.amountOriginal);
   const lines = rows.map(
-    (row) => `• ${row.description} — ${formatMoney(row.amountOriginal, row.currencyOriginal)}${paymentNote(row)}`,
+    (row) => `• ${row.description} — ${formatMoney(row.amountOriginal, row.currencyOriginal)}${paymentNote(row)}${date ? "" : " · " + row.expenseDate}`,
   );
   const header = `Saved ${rows.length} expenses${date ? ` (${date})` : ""}.`;
   const footer = `Totals paid: ${[...totals].map(([currency, total]) => formatMoney(total, currency)).join(" · ")}`;

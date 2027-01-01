@@ -1,6 +1,8 @@
+import { receiptIdentity } from "./receipts";
+import { todayLocal } from "./calendar";
 import { formatMoney, paymentLabels, paymentNote } from "./format";
 import { isReportingCurrency, parseCurrency } from "./currency";
-import { ratePerUsd, todayInKigali } from "./fx";
+import { ratePerUsd } from "./fx";
 import type { SheetExpenseRow } from "./sheets";
 import type { Currency, ExpenseQuery, FxRates } from "./types";
 
@@ -32,6 +34,7 @@ export function expenseGroup(row: SheetExpenseRow, view: ExpenseQuery["view"]): 
 export function filterExpenses(rows: SheetExpenseRow[], query: ExpenseQuery): SheetExpenseRow[] {
   const categories = new Set(query.category ? [query.category, ...(query.alsoMatch ?? [])].map(categoryName) : []);
   return rows.filter(row => {
+    if (query.entryIds && (!row.entryId || !query.entryIds.includes(row.entryId))) return false;
     if (query.from && row.expenseDate < query.from) return false;
     if (query.to && row.expenseDate > query.to) return false;
     if (query.paidIn && row.currencyOriginal !== query.paidIn) return false;
@@ -40,7 +43,8 @@ export function filterExpenses(rows: SheetExpenseRow[], query: ExpenseQuery): Sh
     if (categories.size && !row.tags.some(tag => categories.has(categoryName(tag)))) return false;
     if (query.person && !row.tags.some(tag => normalized(tag.replace(/^person:/i, "")) === normalized(query.person)) &&
       !includesWords(row.description, query.person)) return false;
-    if (query.search && !includesWords(`${row.description} ${row.tags.join(" ")}`, query.search)) return false;
+    if (query.search && !includesWords(`${row.description} ${row.tags.join(" ")}`, query.search) &&
+        (!row.receiptId || !includesWords(receiptIdentity(row.receiptId).merchant, query.search))) return false;
     return true;
   });
 }
@@ -76,7 +80,7 @@ export function queryPeriod(query: Pick<ExpenseQuery, "from" | "to">): string {
     day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
   });
   if (!from && !to) return "across your saved history";
-  if (from === to) return from === todayInKigali() ? "today" : `on ${day(from)}`;
+  if (from === to) return from === todayLocal() ? "today" : `on ${day(from)}`;
   if (from && to && from.slice(0, 7) === to.slice(0, 7) && from.endsWith("-01")) {
     const last = new Date(`${to}T12:00:00Z`);
     last.setUTCDate(last.getUTCDate() + 1);

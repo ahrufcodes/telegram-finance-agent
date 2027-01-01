@@ -1,6 +1,6 @@
-import { monthQuery, startOfKigaliWeek } from "./dates";
+import { todayLocal } from "./calendar";
+import { monthQuery, startOfLocalWeek } from "./dates";
 import { formatMoney } from "./format";
-import { todayInKigali } from "./fx";
 import { expenseGroup, filterExpenses, queryNeedsExchangeRate, queryPeriod, querySubject, rowAmount } from "./queries";
 import { reportPeriod } from "./reports";
 import type { SheetExpenseRow } from "./sheets";
@@ -20,10 +20,10 @@ function range(from: string, to: string) {
 }
 
 // Keep future-dated entries out of a current-period answer and all its follow-ups.
-export function throughToday(query: ExpenseQuery, today = todayInKigali()): ExpenseQuery {
+export function throughToday(query: ExpenseQuery, today = todayLocal()): ExpenseQuery {
   if (query.compareFrom || !query.from || query.from > today || query.to <= today) return query;
   const month = query.from === today.slice(0, 7) + "-01" && query.to === monthQuery(today.slice(0, 7))?.to;
-  const week = query.from === startOfKigaliWeek() && Date.parse(query.to) - Date.parse(query.from) === 6 * 86400000;
+  const week = query.from === startOfLocalWeek() && Date.parse(query.to) - Date.parse(query.from) === 6 * 86400000;
   if (month || week) {
     return { ...query, to: today };
   }
@@ -47,14 +47,14 @@ function totals(rows: SheetExpenseRow[], query: ExpenseQuery, fx?: FxRates) {
   return { sum, converted, groups };
 }
 
-export function spendingBrief(rows: SheetExpenseRow[], query: ExpenseQuery, fx?: FxRates, today = todayInKigali()): Briefing {
+export function spendingBrief(rows: SheetExpenseRow[], query: ExpenseQuery, fx?: FxRates, today = todayLocal()): Briefing {
   const q = throughToday(query, today);
   const matched = filterExpenses(rows, q);
   const subject = querySubject(q);
   const focus = subject === "in total" ? "" : ` ${subject}`;
   const isMonth = q.from === today.slice(0, 7) + "-01" && q.to === today;
   const isToday = q.from === today && q.to === today;
-  const isWeek = q.from === startOfKigaliWeek() && q.to === today;
+  const isWeek = q.from === startOfLocalWeek() && q.to === today;
   const period = isMonth && !isToday ? "this month" : isToday ? "today" : isWeek ? "this week" : queryPeriod(q);
   const money = (amount: number) => formatMoney(amount, q.currency);
   if (!matched.length) {

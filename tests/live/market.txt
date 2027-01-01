@@ -1,0 +1,21 @@
+       PALM SAMPLE MARKET
+   Dammam, Saudi Arabia
+  Simplified tax invoice
+  Date 2024-03-14   15:42
+  Receipt no: TEST-4771
+----------------------------------
+  Description       Qty     Amount
+  1052 Soap          1        8.50
+  1601 Oranges       2       11.00
+  2533 Still Water   3        3.00
+  5109 Green Tea     1       13.50
+  8331 Brown Bread   1        4.00
+  8465 Green Apples  2        6.00
+  8901 Body Balm     1       20.00
+  8901 Body Balm     1        0.00
+       100% OFF (free)
+----------------------------------
+  VAT included                8.61
+  GRAND TOTAL                66.00
+  Card payment               66.00
+       THANK YOU

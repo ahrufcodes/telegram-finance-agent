@@ -1,8 +1,8 @@
+import { todayLocal } from "./calendar";
 import { formatMoney } from "./format";
 import { parseExpenseText } from "./parse";
 import { isIsoDate } from "./dates";
-import { todayInKigali } from "./fx";
-import { receiptDetails, resolveReceiptCurrency, withoutInvoice } from "./receipt-currency";
+import { localDigits, receiptDetails, resolveReceiptCurrency, withoutInvoice } from "./receipt-currency";
 import { downloadTelegramFile } from "./telegram";
 import { receiptHash } from "./receipts";
 import { readExpenseFromImage } from "./vision";
@@ -65,10 +65,7 @@ function field(text: string, key: string) {
 
 function paymentSupports(line: string, total: number) {
   // Compare the literal printed amount, including decimal comma formats.
-  const localized = line
-    .replace(/[٠-٩۰-۹]/gu, (ch) => String(ch.charCodeAt(0) % 16))
-    .replace(/٫/g, ".")
-    .replace(/٬/g, ",");
+  const localized = localDigits(line);
   const tokens = localized.match(/\d+(?:[.,]\d+)*/g) ?? [];
   if (tokens.length !== 1) return false;
   const raw = tokens[0]!;
@@ -98,16 +95,19 @@ export async function inspectPair(
   if (left.hash === right.hash) throw Error("Identical photos");
   if (canRead && !(await canRead([left.hash, right.hash]))) throw Error("Known photo");
   const output = await readExpenseFromImage(env, left.file, "", false, right.file);
+  return reconcilePair(output, [left.hash,right.hash], a.receiptDetails, b.receiptDetails);
+}
+
+export function reconcilePair(output: string, hashes: PairReading["hashes"],
+  x?: PairReading["details"], y?: PairReading["details"]): PairReading {
   const status = field(output, "PAIR_STATUS").toUpperCase();
   if (status === "SEPARATE") throw Error("Separate purchases");
-  const x = a.receiptDetails,
-    y = b.receiptDetails;
   const conflict =
     (x?.invoiceDigest && y?.invoiceDigest && x.invoiceDigest !== y.invoiceDigest) ||
     (x?.paidTotal && y?.paidTotal && x.paidTotal !== y.paidTotal);
   if (status !== "OVERLAP" && (status !== "CONTINUATION" || conflict)) throw Error("Unclear overlap");
   const details = receiptDetails(output);
-  const date = field(output, "RECEIPT_DATE");
+  const date = details.date;
   // Let the existing tender, date and shared-symbol rules check the country.
   // Only a quote found in the shop fields is eligible as location evidence.
   const currency = resolveReceiptCurrency(
@@ -118,7 +118,7 @@ export async function inspectPair(
       country: field(output, "MERCHANT_COUNTRY"),
       quote: field(output, "COUNTRY_EVIDENCE"),
     },
-    isIsoDate(date) ? date : todayInKigali(),
+    isIsoDate(date) ? date : todayLocal(),
   ).currency;
   const contradictsBoth =
     x?.paidTotal && y?.paidTotal && x.paidTotal !== details.paidTotal && y.paidTotal !== details.paidTotal;
@@ -133,7 +133,7 @@ export async function inspectPair(
       (line) => !/^(\s|\*)*(?:PAIR_STATUS|PAYMENT_LINE|PAID_TOTAL|MERCHANT_COUNTRY|COUNTRY_EVIDENCE)\b/i.test(line),
     )
     .join("\n");
-  return { hashes: [left.hash, right.hash], details, transcript, currency };
+  return { hashes, details, transcript, currency };
 }
 
 export async function combineDrafts(
@@ -196,6 +196,7 @@ export async function combineDrafts(
   const question = [
     "One receipt · " + formatMoney(paidTotal, currency) + " · " + draft.items[0]!.expense_date,
     ...lines,
+    ...(draft.incompleteLines ? ["A free item may be missing. Please check the lines."] : []),
     ...(confirmedTotal ? ["Using the total you provided."] : []),
     "Nothing saved yet. Check the items and total before saving.",
   ].join("\n");

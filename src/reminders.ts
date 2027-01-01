@@ -1,3 +1,4 @@
+import { homeZone, localStamp as stamp, localZone, wallTime, zoneLabel } from "./calendar";
 import type { FinanceRequest, ScheduleRequest } from "./finance";
 import { formatMoney } from "./format";
 import type { ConversationStorage } from "./session";
@@ -6,15 +7,14 @@ import type { ParsedItem } from "./types";
 
 const KEY = "schedules";
 type Schedule = ScheduleRequest & {
-  id: string; anchorDay: number; pending?: string; snoozeUntil?: number; expires?: number;
+  zone?: string; id: string; anchorDay: number; pending?: string; snoozeUntil?: number; expires?: number;
 };
-const when = (s: ScheduleRequest & { pending?: string }) => s.frequency === "once" && s.pending ? Infinity : Date.parse(`${s.date}T${s.time}:00+02:00`);
+const when = (s: ScheduleRequest & { pending?: string; zone?: string }) => s.frequency === "once" && s.pending ? Infinity : wallTime(s.date, s.time, s.zone ?? homeZone);
 const nextEvent = (s: Schedule) => Math.min(when(s), s.snoozeUntil ?? Infinity);
 const get = async (store: ConversationStorage, now = Date.now()) =>
   (await store.get<Schedule[]>(KEY) ?? []).filter(s => !s.expires || s.expires > now);
-const stamp = (time: number) => new Date(time + 7200000).toISOString().slice(0, 16).replace("T", " ");
 const price = (s: Schedule) => s.price ? " · " + formatMoney(s.price.amount, s.price.currency) : "";
-const dueLabel = (s: Schedule) => `${s.name}${price(s)} · ${s.frequency} · ${s.date} ${s.time} Kigali`;
+const dueLabel = (s: Schedule) => `${s.name}${price(s)} · ${s.frequency} · ${s.date} ${s.time} ${zoneLabel(s.zone ?? homeZone)}`;
 const button = (s: Schedule, action: string, text: string) => ({ text, callback_data: `${action}:${s.id}:${s.pending}` });
 const buttons = (s: Schedule) => [[
   s.price ? button(s, "paid", "Mark paid") : button(s, "done", "Done"),
@@ -38,7 +38,7 @@ export async function upcoming(store: ConversationStorage, now = Date.now()) {
     return `• ${day}, ${time.slice(11)} · ${s.name}${price(s)}`;
   });
   if (events.length > 3) lines.push(`Plus ${events.length - 3} more.`);
-  return ["Next 24 hours · Kigali", ...lines].join("\n");
+  return [`Next 24 hours · ${zoneLabel()}`, ...lines].join("\n");
 }
 
 export async function reminderAction(store: ConversationStorage, action: string, now = Date.now()) {
@@ -48,18 +48,18 @@ export async function reminderAction(store: ConversationStorage, action: string,
   if (!s || !verb || action !== `${verb}:${id}:${date}` ||
     (verb !== "snooze" && verb !== (s.price ? "skip" : "done"))) return "That reminder is no longer active.";
   if (verb === "snooze") {
-    if (s.snoozeUntil && s.snoozeUntil > now) return `Already set for ${stamp(s.snoozeUntil)} Kigali.`;
+    if (s.snoozeUntil && s.snoozeUntil > now) return `Already set for ${stamp(s.snoozeUntil)} ${zoneLabel()}.`;
     if (now + 3600000 >= when(s)) return "Your next reminder is already due within the hour.";
     s.snoozeUntil = now + 3600000;
     if (s.frequency === "once") s.expires = s.snoozeUntil + 86400000;
     await save(store, schedules);
-    return `I'll remind you about ${s.name} at ${stamp(s.snoozeUntil)} Kigali.`;
+    return `I'll remind you about ${s.name} at ${stamp(s.snoozeUntil)} ${zoneLabel()}.`;
   }
   delete s.pending;
   delete s.snoozeUntil;
   if (s.frequency === "once") schedules.splice(schedules.indexOf(s), 1);
   await save(store, schedules);
-  const next = s.frequency === "once" ? "" : ` Next reminder on ${s.date} at ${s.time} Kigali.`;
+  const next = s.frequency === "once" ? "" : ` Next reminder on ${s.date} at ${s.time} ${zoneLabel(s.zone ?? homeZone)}.`;
   return (s.price ? `Skipped this ${s.name} renewal. No expense logged.` : `Done · ${s.name}.`) + next;
 }
 
@@ -84,8 +84,8 @@ export async function scheduleAction(store: ConversationStorage, req: FinanceReq
   const dormant = schedules.findIndex(s => !Number.isFinite(nextEvent(s)) && s.name.toLowerCase() === req.name.toLowerCase());
   if (dormant >= 0) schedules.splice(dormant, 1);
   if (schedules.length >= 100) return "You have 100 active schedules. Stop one before adding another.";
-  if (when(req) <= now) return "What future date and time should I use? Times are in Kigali.";
-  const schedule: Schedule = { ...req, id: crypto.randomUUID().slice(0, 12), anchorDay: Number(req.date.slice(-2)) };
+  const schedule: Schedule = { ...req, zone: localZone(), id: crypto.randomUUID().slice(0, 12), anchorDay: Number(req.date.slice(-2)) };
+  if (when(schedule) <= now) return `What future date and time should I use? Times are in ${zoneLabel()}.`;
   await save(store, [...schedules, schedule]);
   return `Scheduled · ${dueLabel(schedule)}.${req.price ? " Tap Mark paid when charged to record the expense." : ""}`;
 }

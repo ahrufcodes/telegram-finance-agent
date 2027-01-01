@@ -1,6 +1,6 @@
+import { todayLocal } from "./calendar";
 import { monthQuery } from "./dates";
 import { formatMoney } from "./format";
-import { todayInKigali } from "./fx";
 import { expenseGroup, filterExpenses, queryPeriod, rowAmount } from "./queries";
 import type { SheetExpenseRow } from "./sheets";
 import type { Currency, ExpenseQuery, FxRates } from "./types";
@@ -9,7 +9,7 @@ export type Chart = { period: string; currency: Currency; total: number; categor
 const day = 86_400_000;
 const iso = (at: number) => new Date(at).toISOString().slice(0, 10);
 
-export function reportPeriod(query: ExpenseQuery, today = todayInKigali()): ExpenseQuery {
+export function reportPeriod(query: ExpenseQuery, today = todayLocal()): ExpenseQuery {
   const current = monthQuery(today.slice(0, 7))!;
   const q = { ...query };
   if (!q.from && !q.to) { q.from = current.from; q.to = current.to; }

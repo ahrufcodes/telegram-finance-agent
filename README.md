@@ -185,7 +185,7 @@ Use the same private chat you paired in step 2. Send each message separately.
 | `/start` | The bot returns help and registers its command menu. |
 | `Coffee 5 SAR cash` | A confirmation shows the amount and payment method. Look for a new row in `Expenses` with `SAR` and `5`. |
 | `How much did I spend today in SAR?` | A fresh ledger should show 5.00 SAR for one expense. |
-| `/chart` | Telegram receives a category chart and a text breakdown in RWF. |
+| `/chart` | Telegram receives a category chart and a text breakdown in your active trip currency, or RWF at home. |
 | `/undo` | Removes the test expense if it’s still the most recent one. |
 
 Check the confirmation before continuing. If the bot reports that a save may have succeeded, inspect the sheet before resending.
@@ -208,6 +208,8 @@ Check the confirmation before continuing. If the bot reports that a save may hav
 | Track a renewal | `Track Netflix 10 USD on my card every month on the 5th` |
 | Stop a reminder | `Stop reminders for Netflix` |
 | Ask for a briefing | `Give me a quick check-in` |
+
+**Reply to a purchase.** Use Telegram’s Reply on a recent confirmation or the original message and ask `How much was this?` or say `Change this to 18`. For a batch, reply to the individual photo. The bot checks the saved entry ID so sorting the sheet won’t redirect a correction to another purchase. It can look up the last 40 linked groups for up to seven days.
 
 **Answer once for several photos.** When every open receipt needs a currency, reply `all CAD` or `both are in EUR`. If you send just a code, choose a photo, type its number or reply `both`. The bot remembers that choice for up to five minutes while the drafts stay unchanged. You can still answer one photo directly or send `#2 JPY`.
 
@@ -233,9 +235,9 @@ For less obvious matches, the bot groups items by receipt and checks manually lo
 
 **Voice and receipts.** Record a voice note or upload a photo. Add `total only` as a receipt caption to save a single amount.
 
-**Several receipts at once.** Send an album or several photos in quick succession. The bot processes each receipt separately and sends one summary with totals by currency, duplicates and anything that needs an answer. Try `/pending`, reply directly to a photo, write `#3 CAD` or send a voice note. **Skip** drops one open draft. `/cancel` stops queued photos and drops open drafts. It leaves saved rows in place.
+**Several receipts at once.** Send an album or several photos in quick succession. The bot groups matching sections of a long receipt for review, processes separate purchases individually and sends one summary with totals by currency, duplicates and anything that needs an answer. Try `/pending`, reply directly to a photo, write `#3 CAD` or send a voice note. **Skip** drops one open draft. `/cancel` stops queued photos and drops open drafts. It leaves saved rows in place.
 
-**How the bot decides.** Printed currency and your corrections take priority. If a receipt lacks a currency, the AI looks for evidence of the merchant’s location. The bot checks the currency for that country and date using Unicode CLDR data. It asks when the evidence is ambiguous. It also checks the item amounts against the paid total when available. Payment method is optional.
+**How the bot decides.** Printed currency and your corrections take priority. If a receipt lacks a currency, the AI looks for evidence of the merchant’s location. The bot checks the currency for that country and date using Unicode CLDR data. When the evidence is ambiguous, the bot asks you to confirm the currency. On a trip, you can tap the suggested trip currency if it matches what you paid. It also checks the item amounts against the paid total when available. Payment method is optional.
 
 **Corrections.** Tap **Edit** or **Undo** on a saved expense. In a multi-item confirmation these buttons target the last item. Undo works only while that item is the latest expense. For a photo batch, ask the bot to list the entries and tell it which one to correct.
 
@@ -248,7 +250,7 @@ For less obvious matches, the bot groups items by receipt and checks manually lo
 | `/start` or `/help` | Show examples and help |
 | `/today` · `/digest` | Show today’s spending or a check-in with the budget, next 24 hours and week so far |
 | `/month` · `/chart` · `/insights` | Show categories, a chart or period comparisons. Add `YYYY-MM` for a past month, such as `/chart 2026-04` |
-| `/trip` | Review trips. Start with `/trip SAR YYYY-MM-DD Saudi Arabia` using a future end date. End early with `/trip off` |
+| `/trip` | Review trips. Use `/trip SAR YYYY-MM-DD Saudi Arabia` with your last day, or put your arrival date before the last day. End early with `/trip off` |
 | `/budget` | Check progress. Set with `/budget 150 SAR` or disable with `/budget off` |
 | `/wallets` · `/income` | Check balances or income by currency |
 | `/debts` · `/goals` | Check outstanding loans or savings progress |
@@ -266,11 +268,12 @@ For less obvious matches, the bot groups items by receipt and checks manually lo
 <summary>Currency defaults, conversions, balances, split bills and timing</summary>
 
 - **Currency.** The bot recognizes [166 currency codes](src/currency.ts). An ordinary text or voice purchase with no stated currency defaults to RWF outside a trip. An active trip supplies its own default. An explicit currency always wins. Include the currency for transfers to people.
+- **Arrival dates.** If you started tracking after you arrived, use `/trip KES YYYY-MM-DD YYYY-MM-DD Kenya` with your arrival and departure dates. Ask “How much have I spent since I got here?” to include all purchases from arrival through today, even those without a trip tag. This leaves existing rows unchanged. To extend your stay, use the same destination and currency with an overlapping date range.
 - **Rates.** The sheet keeps the original amount plus RWF, NGN and USD equivalents. Backdated purchases use rates available when logged. Reports in other currencies use the original amount where possible and convert other entries using the daily quote. [Rates by ExchangeRate-API](https://www.exchangerate-api.com/).
 - **Filters.** “Show what I paid in SAR” filters by payment currency. “Show my total in SAR” converts the matching spending. Each row counts once in category totals, even with multiple tags.
 - **Wallets.** Set an opening balance per currency and wallet. Cards and transfers use the bank wallet. Unassigned changes and wallets without starting balances appear separately. A new balance resets that wallet’s starting point. Income, exchanges, loans and savings contributions stay out of expense totals.
 - **Splits.** A 180 SAR dinner shared by three records your 60 SAR share. If you covered the full bill, say so and name the person or group. The wallet reflects the full payment and `/debts` shows the remainder.
-- **Timing.** Dates and reminders use Africa/Kigali (UTC+2). Reminders default to 09:00. The example cron runs at 19:00 UTC, with a Sunday recap and the previous month’s summary on the first day of the month. Daily budget alerts trigger at 80% and 100%. A budget continues after a trip.
+- **Timing.** During a trip, dates and daily reports use the destination’s local time when the bot can identify a single time zone. Check the zone in the trip confirmation. The default is Africa/Kigali (UTC+2). Reminders default to 09:00 and keep the time zone where you set them. The example cron runs at 19:00 UTC, with a Sunday recap and the previous month’s summary on the first day of the month. Daily budget alerts trigger at 80% and 100%. A budget continues after a trip.
 
 </details>
 
@@ -281,7 +284,7 @@ For less obvious matches, the bot groups items by receipt and checks manually lo
 | Telegram | Messages, uploaded files, button presses and reports in your bot chat |
 | Cloudflare Worker | Webhook checks, message processing, calculations and chart rendering |
 | Google Sheets | Expense rows, amounts, dates, tags, payment details, original input and receipt fingerprints. Input can include receipt extraction text or a voice transcript |
-| Cloudflare Durable Object | Wallet movements, loans, goals, schedules, preferences, learned relationships, conversation context, queued Telegram file IDs, receipt drafts and update records. The spreadsheet ID selects the ledger |
+| Cloudflare Durable Object | Wallet movements, loans, goals, schedules, preferences, learned relationships, conversation context, links between recent Telegram message IDs and saved entry IDs, queued Telegram file IDs, receipt drafts and update records. The spreadsheet ID selects the ledger |
 | Cloudflare KV | Cached Google access token, exchange rates, setup flags and digest delivery markers |
 | OpenAI | Chat messages, relevant conversation history, tags, recent or referenced expenses, optional name hints, receipt images and text, candidate summaries for duplicate checks, and voice recordings for transcription. Responses requests use `store: false`. |
 
@@ -366,6 +369,8 @@ npm run check
 ```
 
 `npm run check` runs all three checks above it. The Worker tests exercise webhook routing, Durable Object storage and alarms with simulated external services. Use a separate test bot and spreadsheet for live integration checks. Use `npm run types` to regenerate public Worker types from the example configuration.
+
+**Optional paid model tests.** Set `EXPENSE_EVAL_KEY` in your shell to a dedicated OpenAI test key and run `npm run test:model`. The tests send fictional scenarios to OpenAI and use no live ledger or Telegram account. To include a generated voice note and receipt photos, set `EXPENSE_EVAL_MEDIA=1` as well. The media tests require macOS `say`, FFmpeg and ImageMagick (`magick`). Keep test keys out of source control.
 
 | Start here | Purpose |
 | --- | --- |

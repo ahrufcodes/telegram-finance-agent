@@ -59,6 +59,7 @@ export type ParsedItem = {
 };
 export type LearnedPerson = { name: string; tags: string[] };
 export type ExpenseQuery = {
+  entryIds?: string[];
   from: string;
   to: string;
   category: string;
@@ -79,6 +80,9 @@ export type ParseResult = {
   finance?: FinanceRequest;
   continuesReceipt?: boolean;
   reviewReceipt?: boolean;
+  previewOnly?: boolean;
+  incompleteLines?: boolean;
+  unverifiedBreakdown?: boolean;
   receiptResolution?: ReceiptResolution;
   awaitingCurrencyOnly?: boolean;
   awaitingPaidTotal?: boolean;

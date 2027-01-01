@@ -1,6 +1,6 @@
 import { structuredDecision } from "./openai";
 import { parseCurrency } from "./currency";
-import { standaloneCode } from "./receipt-currency";
+import { localDigits, standaloneCode } from "./receipt-currency";
 import { formatMoney } from "./format";
 import { prohibitsWrite } from "./parse";
 import { combineDrafts, inspectPair, possibleSections, type PairReading } from "./receipt-sections";
@@ -15,6 +15,7 @@ type Choice = {
   currency?: Currency;
   scope?: number[];
   join?: boolean;
+  deciding?: boolean;
   reading?: PairReading;
   awaitingTotal?: boolean;
   expiresAt: number;
@@ -52,9 +53,9 @@ function selector(input: string, open: BatchDraft[]) {
 }
 
 const asksCurrency = ({ pending: p }: BatchDraft) =>
-  !p.approval &&
+  !p.approval && !p.retryRead && !p.receiptDetails?.partial &&
   !p.draft.receiptResolution?.currency &&
-  (p.receiptDetails?.partial ||
+  (
     p.draft.awaitingCurrencyOnly ||
     p.draft.receiptResolution?.question === p.question ||
     /\bcurrenc(?:y|ies)\b/i.test(p.question));
@@ -140,19 +141,20 @@ async function pairReply(env: Env, input: string) {
       {
         role: "system",
         content:
-          "The person is reviewing two photos of one bill. Determine if the message supplies one shared currency (currency), refers back to that same pair (same_pair), or is unrelated. Informal answers, corrections and other languages are valid. Return unrelated for separate expenses, distinct currencies, negatives, instructions and questions. For currency copy the exact currency phrase into quote and provide its unambiguous ISO code. Never infer from location. Use empty strings otherwise. Return JSON.",
+          "The person is reviewing two photos of one bill. Determine if the message supplies one shared currency (currency), refers back to that same pair as one purchase (same_pair), explicitly says they are separate receipts (separate), or is unrelated. Acknowledgements and thanks are unrelated. Informal answers, corrections and other languages are valid. Return unrelated for separate expenses, distinct currencies, negatives, instructions and questions. For currency copy the exact currency phrase into quote and provide its unambiguous ISO code. Never infer from location. Use empty strings otherwise. Return JSON.",
       },
       { role: "user", content: input },
     ], {
       type: "object", additionalProperties: false,
       required: ["pair_reply", "quote", "currency"],
       properties: {
-        pair_reply: { type: "string", enum: ["currency", "same_pair", "unrelated"] },
+        pair_reply: { type: "string", enum: ["currency", "same_pair", "separate", "unrelated"] },
         quote: { type: "string" },
         currency: { type: "string" },
       },
     }, AbortSignal.timeout(10000)) as { pair_reply: string; quote: string; currency: string };
-    if (result.pair_reply === "same_pair") return { currency: undefined };
+    if (result.pair_reply === "same_pair" || result.pair_reply === "separate")
+      return { currency: undefined, action: result.pair_reply === "same_pair" ? "join" : "apart" };
     if (
       result.pair_reply === "currency" &&
       typeof result.quote === "string" &&
@@ -169,7 +171,7 @@ async function pairReply(env: Env, input: string) {
         currency &&
         (literal ? literal === currency && words.includes(literal.toLowerCase()) : result.quote.trim().length > 3)
       )
-        return { currency };
+        return { currency, action: undefined };
     }
   } catch {
     return;
@@ -183,7 +185,7 @@ export async function currencyChoice(
   message: Message,
   open: BatchDraft[],
 ): Promise<Answer[] | true | undefined> {
-  const text = message.text?.trim() ?? "";
+  const text = localDigits(message.text?.trim() ?? "");
   const callback = message.action?.match(/^photo-choice:([a-f0-9-]+):(\d+|all|join|apart)$/);
   const combine = text.match(/^\/combine(?:@\w+)?(?:\s+#?(\d+)\s+#?(\d+))?(?:\s+([a-z]{3}))?$/i);
   const context = contextFor(open);
@@ -201,7 +203,7 @@ export async function currencyChoice(
   if (!combine && /^\/combine\b/i.test(text))
     return reply("Use /combine with the currency code or name two photos, like /combine #1 #2 CAD.");
   const all = open.map((d) => d.number);
-  const choice = callback?.[2];
+  let choice = callback?.[2];
   const totalAnswer =
     previous?.awaitingTotal && /^\d{1,12}(?:[.,]\d{1,4})?$/.test(text) ? Number(text.replace(",", ".")) : undefined;
   let pick: { scope?: number[]; currency?: Currency } | undefined = totalAnswer
@@ -223,9 +225,12 @@ export async function currencyChoice(
   // "Both" still means the selected pair when unrelated drafts are open.
   if (previous?.join && previous.scope?.length === 2 && pick?.scope?.length === 0) pick.scope = previous.scope;
   const combined = open.length === 1 && open[0]?.pending.secondPhoto && open[0]?.pending.approval ? open[0] : undefined;
-  if (!pick && (previous?.join || combined)) {
+  if (!pick && (previous?.join || previous?.deciding || combined)) {
     const answer = await pairReply(env, text);
-    if (answer) pick = { scope: previous?.scope ?? all, currency: answer.currency };
+    if (answer && (answer.action !== "apart" || !combined)) {
+      choice = combined || (answer.action === "join" && previous?.join) ? undefined : answer.action;
+      pick = { scope: previous?.scope ?? all, currency: answer.currency };
+    }
   }
   if (combined && pick && !combine && !choice && (pick.currency || pick.scope)) {
     const pending = combined.pending;
@@ -246,8 +251,15 @@ export async function currencyChoice(
     ]);
   }
   if (!pick) {
-    if (stored && !previous?.join && text && !text.startsWith("/")) await store.delete(choiceKey);
+    // An unrelated question must not discard a pending selection or its currency.
     return;
+  }
+  // A skipped fragment, failed scan or preview awaiting approval is not
+  // another currency question. Never apply a code to those by accident.
+  const eligible = open.filter(asksCurrency);
+  if (!previous?.join && !combine && !choice && pick.currency && eligible.length &&
+      (!pick.scope && !previous?.scope && eligible.length === 1 || sameScope(pick.scope, all))) {
+    pick.scope = eligible.map(d => d.number);
   }
   const scope = pick.scope ?? previous?.scope;
   const chosen = open.filter((d) => scope?.includes(d.number));
@@ -347,7 +359,7 @@ export async function currencyChoice(
     }
   }
   if (choice !== "apart" && chosen.length === 2 && open.length === 2 && possibleSections(chosen)) {
-    const use = await save({ currency, scope });
+    const use = await save({ currency, scope, deciding:true });
     return reply(
       "Got " + currency + ". These photos may overlap. Are they one receipt or separate purchases? Nothing saved yet.",
       [[use("Review as one", "join"), use("Separate receipts", "apart")]],

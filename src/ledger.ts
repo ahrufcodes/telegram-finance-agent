@@ -1,3 +1,5 @@
+import { withCalendar } from "./calendar";
+import { getPreferences } from "./settings";
 import { checkInContext } from "./digests";
 import { deliverReminders } from "./reminders";
 import { DurableObject } from "cloudflare:workers";
@@ -19,6 +21,11 @@ import { UpdateProcessor } from "./update-processor";
 export class ExpenseLedger extends DurableObject<Env> {
   private processor = new UpdateProcessor(this.ctx.storage);
 
+  private async local<T>(work: () => Promise<T>) {
+    const prefs = await getPreferences(this.ctx.storage);
+    return withCalendar(prefs.trips, work);
+  }
+
   async checkInContext() {
     return this.processor.enqueue(() => checkInContext(this.ctx.storage));
   }
@@ -28,7 +35,7 @@ export class ExpenseLedger extends DurableObject<Env> {
       const store = this.ctx.storage;
       await deliverReminders(this.env, store);
       try {
-        await processNextPhoto(this.env, store, (message, run) => this.handle(message, run));
+        await this.local(() => processNextPhoto(this.env, store, (message, run) => this.handle(message, run)));
       } finally {
         await armPhotoAlarm(store);
       }
@@ -50,7 +57,7 @@ export class ExpenseLedger extends DurableObject<Env> {
     }
     const outcome = await this.processor.run(update.update_id, async () => {
       try {
-        await this.handle(message, undefined, update.update_id);
+        await this.local(() => this.handle(message, undefined, update.update_id));
       } finally {
         await armPhotoAlarm(this.ctx.storage);
       }

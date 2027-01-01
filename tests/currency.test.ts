@@ -152,3 +152,34 @@ it("discards unusable rate tables instead of saving invalid conversions",async()
   expect(convertAmounts(3.75,"SAR",fx).amountRwf).toBe(1500);
   expect(kv.put).toHaveBeenCalledOnce();
 });
+
+it("uses a visible branch for an unmarked charge, keeping conflicting or ungrounded countries unresolved", () => {
+  const tokens = [
+    "RECEIPT_CURRENCY: NOT_PRINTED", "MERCHANT_COUNTRY: SA", "MERCHANT_LOCATION: الدمام، المملكة العربية السعودية",
+    "COUNTRY_EVIDENCE: الدمام", "PAID_TOTAL: ١٬٢٣٤٫٥٠", "RECEIPT_DATE: ٢٠٢٤-٠٣-١٤",
+  ];
+  const details = receiptDetails(tokens.join("\n"));
+  expect(details).toMatchObject({paidTotal:1234.5,date:"2024-03-14"});
+  const check = (evidence: Record<string, string>, overrides = {}) =>
+    resolveReceiptCurrency({...details,...overrides}, evidence, "2024-03-14").currency;
+  expect(check({source:"none"})).toBe("SAR");
+  expect(check({source:"merchant",country:"CA",confidence:"high"})).toBeUndefined();
+  expect(check({source:"none"},{countryQuote:"unseen"})).toBeUndefined();
+  expect(check({source:"none"},{printed:"UNCLEAR"})).toBeUndefined();
+  expect(check({source:"none"},{printed:"AED"})).toBe("AED");
+});
+
+it("checks shared currency names against the active stay and respects foreign qualifiers", () => {
+  const trips = [{name:"Saudi Arabia",from:"2026-09-20",to:"2026-11-01",currency:"SAR" as const}];
+  const buy = (input:string,currency:string,active=true) => normalizeDecision(
+    decision({items:[item("Tea",12,currency)]}), input, {trips:active ? trips:[]});
+  expect(buy("tea 12 riyals","SAR",false).intent).toBe("ask");
+  expect(buy("tea 12 riyals","SAR").intent).toBe("log");
+  expect(buy("tea 12 riyals","QAR").intent).toBe("ask");
+  expect(buy("tea 12 Qatari riyals","SAR").intent).toBe("ask");
+  expect(buy("tea 12 Qatari riyals","QAR").intent).toBe("log");
+  expect(buy("شاي ١٢ ريال قطري","QAR").intent).toBe("log");
+  expect(buy("tea 12 dinars","KWD").intent).toBe("ask");
+  expect(buy("tea 12 Kuwaiti dinars","KWD").intent).toBe("log");
+  expect(buy("tea 12 dollars","USD").intent).toBe("log");
+});

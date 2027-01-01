@@ -27,6 +27,7 @@ export function visionReply(text: string, format: { schema: any }) {
   const data: Record<string, string | string[]> = {};
   for (const key of Object.keys(format.schema.properties)) data[key] = "UNKNOWN";
   data.RECEIPT_SECTION = "COMPLETE";
+  data.RECEIPT_CURRENCY = "UNCLEAR";
   const items: string[] = [];
   for (const line of text.split("\n")) {
     const match = line.match(/^([A-Z_]+):\s*(.*)$/);

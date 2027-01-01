@@ -1,7 +1,8 @@
+import { todayLocal } from "./calendar";
 import { parseCurrency, type Currency } from "./currency";
 import { isIsoDate } from "./dates";
 import { formatMoney } from "./format";
-import { getDailyFx, ratePerUsd, todayInKigali } from "./fx";
+import { getDailyFx, ratePerUsd } from "./fx";
 import type { ConversationStorage } from "./session";
 import type { SheetExpenseRow } from "./sheets";
 import type { PaymentMethod } from "./types";
@@ -41,7 +42,7 @@ function validMoney(n: unknown, currency: Currency): n is number {
 const label = (s: unknown) => typeof s === "string" ? s.trim().replace(/\s+/g, " ") : "";
 const keyOf = (s: string) => label(s).toLowerCase();
 
-export function parseFinance(value: unknown, today = todayInKigali()): FinanceRequest | null {
+export function parseFinance(value: unknown, today = todayLocal()): FinanceRequest | null {
   if (!Array.isArray(value) || !value.length || value.length > 20) return null;
   const moves: Movement[] = [];
   for (const data of value) {

@@ -56,6 +56,7 @@ type GetFileResponse = {
 
 type TelegramApiResponse = {
   ok: boolean;
+  result?: { message_id?: number };
   description?: string;
 };
 
@@ -135,7 +136,7 @@ export const sendMessage = async (
   token: string,
   chatId: number,
   text: string,
-  options?: { throwOnError?: boolean; buttons?: Buttons; bold?: string[] },
+  options?: { throwOnError?: boolean; buttons?: Buttons; bold?: string[]; sentIds?: number[] },
 ): Promise<boolean> => {
   // Split long lists rather than silently losing a confirmation at Telegram's limit.
   const chunks = splitMessage(text);
@@ -161,6 +162,7 @@ export const sendMessage = async (
       if (options?.throwOnError) throw new Error(`Telegram confirmation failed (${response.status})`);
       return false;
     }
+    if (result.result?.message_id) options?.sentIds?.push(result.result.message_id);
   }
   return true;
 };

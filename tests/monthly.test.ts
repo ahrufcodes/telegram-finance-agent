@@ -19,6 +19,7 @@ it("sends the previous month's category totals once at the first nightly check-i
   const store = new Map([["digest:daily:2027-01-01","1"]]);
   const env = {
     TELEGRAM_ALLOWED_USER_ID:"1", TELEGRAM_BOT_TOKEN:"test",
+    LEDGER:{getByName:()=>({checkInContext:async()=>({trips:[],currency:"RWF",agenda:""})})},
     KV:{get:async (key:string) => store.get(key), put: async (key:string, value:string) => store.set(key,value)},
   } as unknown as Env;
   await runScheduledDigests(env);

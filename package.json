@@ -13,6 +13,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests/tsconfig.json",
     "check": "npm run typecheck && npm test && npm run test:worker",
+    "test:model": "vitest run --config vitest.model.config.ts",
     "test:worker": "vitest run --config vitest.worker.config.ts"
   },
   "devDependencies": {

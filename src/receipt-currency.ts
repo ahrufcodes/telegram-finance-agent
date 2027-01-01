@@ -7,7 +7,11 @@ const regions: Record<string, Array<Record<string, Period | undefined>>> = data.
 
 export type ReceiptDetails = {
   paidTotal?: number;
+  freeLines?: number;
+  date?: string;
   merchant?: string;
+  country?: string;
+  countryQuote?: string;
   invoiceDigest?: string;
   partial?: boolean;
   printed: string;
@@ -23,6 +27,11 @@ export type ReceiptResolution = {
   question?: string;
 };
 
+export function localDigits(value: string) {
+  return value.replace(/[٠-٩۰-۹]/gu, ch => String(ch.charCodeAt(0) % 16))
+    .replaceAll("٫", ".").replaceAll("٬", ",");
+}
+
 // Keep receipt metadata separate from the caption, item names and addresses elsewhere on the bill.
 export function receiptDetails(extraction: string, caption = ""): ReceiptDetails {
   const lines = extraction.split(/\r?\n/).map(line => line.trim().replace(/\*\*/g, ""));
@@ -32,22 +41,29 @@ export function receiptDetails(extraction: string, caption = ""): ReceiptDetails
   };
   const printed = field("RECEIPT_CURRENCY").toUpperCase();
   // Accept an echoed matching code, never a second total or another currency.
-  let amount = field("PAID_TOTAL").toUpperCase();
+  let amount = localDigits(field("PAID_TOTAL")).toUpperCase();
   if (parseCurrency(printed)) {
     if (amount.endsWith(" " + printed)) amount = amount.slice(0, -4).trim();
     else if (amount.startsWith(printed + " ")) amount = amount.slice(4).trim();
   }
+  if (/^\d{1,3}(?:,\d{3})+\.\d{1,4}$/.test(amount)) amount = amount.replaceAll(",","");
+  else if (/^\d+,\d{1,2}$/.test(amount)) amount = amount.replace(",",".");
   const merchant = field("MERCHANT_NAME");
   const invoice = field("INVOICE_NUMBER").normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
   const invoiceDigest = invoice && !/^(?:none|unknown|n\/?a|unclear|-)$/.test(invoice)
     ? createHash("sha256").update(invoice).digest("hex") : undefined;
   return {
+    freeLines: lines.filter(line => /^Item:/i.test(line) && /\bFREE\b/i.test(line) &&
+      /(?:^|\s)0(?:[.,]0+)?(?=\s|$)/.test(localDigits(line))).length,
+    date: localDigits(field("RECEIPT_DATE")),
     paidTotal: /^\d{1,12}(?:\.\d{1,4})?$/.test(amount) && Number(amount) > 0 ? Number(amount) : undefined,
     merchant: merchant && !/^(unknown|none|n\/a)$/i.test(merchant) ? merchant.slice(0, 60) : undefined,
     invoiceDigest,
     partial: field("RECEIPT_SECTION").toUpperCase() === "PARTIAL",
     printed,
     mark: field("CURRENCY_MARK"),
+    country: field("MERCHANT_COUNTRY").toUpperCase(),
+    countryQuote: field("COUNTRY_EVIDENCE"),
     location: field("MERCHANT_LOCATION"),
     clues: field("MERCHANT_CLUES"),
     caption,
@@ -116,7 +132,12 @@ export function resolveReceiptCurrency(
   if (printed !== "NOT_PRINTED" && printed !== "SHARED") return askCurrency;
 
   let country = typeof evidence.country === "string" ? evidence.country.trim().toUpperCase() : "";
-  if (previous?.country && (!source || source === "none")) {
+  const branch = details.country && /^[A-Z]{2}$/.test(details.country) && details.countryQuote &&
+    (quoted(details.countryQuote, location) || quoted(details.countryQuote, clues)) ? details.country : undefined;
+  if (branch && source === "merchant" && confidence === "high" && country && branch !== country) return askLocation;
+  if (branch && (!source || source === "none" || source === "unclear" || source === "merchant")) {
+    country = branch;
+  } else if (previous?.country && (!source || source === "none")) {
     country = previous.country;
   } else {
     const grounded = source === "merchant" ? quoted(quote, location) || quoted(quote, clues)
