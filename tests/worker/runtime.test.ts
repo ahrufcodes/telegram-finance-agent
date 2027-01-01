@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decision, item } from "../fixtures";
+import { applyAppend } from "../sheets-fixture";
 import { todayInKigali } from "../../src/fx";
 import { calendarDate } from "../../src/calendar";
 import { monthQuery, runScheduledDigests } from "../../src/digests";
@@ -44,7 +45,7 @@ beforeEach(async()=>{
   delivered=[]; saved=[["Logged","Date","What","Tags","Paid in","Amount"]]; appends=0; generationFailures=0;
   await env.KV.put("telegram:menu:v9","ok");
   await env.KV.put("google:access_token","test-token");
-  await env.KV.put("sheet:layout:v12","ok");
+  await env.KV.put("sheet:layout:v12:summary-v2","ok");
   await env.KV.put(`fx:v2:${todayInKigali()}`,JSON.stringify({rates:{SAR:3.75,CAD:1.35,JPY:155},rwfPerUsd:1500,ngnPerUsd:1600,fxDate:todayInKigali(),source:"test"}));
   vi.stubGlobal("fetch",vi.fn(async(url:string,init?:RequestInit)=>{
     if(url.includes("api.telegram.org")&&url.endsWith("/sendMessage")){
@@ -73,6 +74,10 @@ beforeEach(async()=>{
       if(url.includes(":batchUpdate")) {
         const ops = JSON.parse(init?.body as string).requests;
         for (const op of ops) {
+          if (op.appendCells) {
+            appends++;
+            return Response.json(applyAppend(saved, op.appendCells));
+          }
           if (op.deleteDimension) saved.splice(op.deleteDimension.range.startIndex, 1);
           if (op.updateCells?.start?.columnIndex === 17) {
             saved[op.updateCells.start.rowIndex]![17] = op.updateCells.rows[0].values[0].userEnteredValue.stringValue;
@@ -83,11 +88,6 @@ beforeEach(async()=>{
           loseLinkResponse = false;
           throw new Error("lost response");
         }
-      }
-      if(url.includes(":append")){
-        appends++; const values=JSON.parse(init?.body as string).values as unknown[][];
-        const start=saved.length+1; saved.push(...values);
-        return Response.json({updates:{updatedRange:`Expenses!A${start}:V${start+values.length-1}`}});
       }
       if (init?.method === "PUT" && url.includes("/values/")) {
         const row = Number(decodeURIComponent(url).match(/!B(\d+):/)?.[1]);
@@ -177,6 +177,20 @@ describe("Worker routing and durable receipts",()=>{
   });
 });
 
+
+it("keeps a purchase aligned after gaps and an optional final column, even on redelivery", async () => {
+  const prior = ["logged", "2026-10-01", "book", "shopping", "USD", 8];
+  prior[21] = "optional";
+  saved.push([], prior);
+  const model = decision({ items: [{ ...item("sandwich", 17, "SAR"), tags: ["food"] }] });
+  expect(await chat(19300, "sandwich 17 SAR", model)).toContain("Saved ");
+  await exports.default.fetch(request(19300, "sandwich 17 SAR"));
+  expect(appends).toBe(1);
+  expect(saved).toHaveLength(4);
+  expect(saved[3]!.slice(0, 6)).toEqual([expect.any(String), "2026-10-01", "sandwich", expect.stringContaining("food"), "SAR", 17]);
+  expect(saved[3]![18]).toBeTruthy();
+  expect(saved[2]).toEqual(prior);
+});
 
 it("handles concurrent expenses, a duplicate delivery, and a subsequent spending question",async()=>{
   await Promise.all([
@@ -1639,7 +1653,7 @@ describe("Google Sheets failures in Telegram", () => {
     const log = capture();
     let attempts = 0;
     failSheets(url => {
-      if (!url.includes(":append")) return undefined;
+      if (!url.includes(":batchUpdate")) return undefined;
       attempts++;
       throw new TypeError("private Google URL");
     });

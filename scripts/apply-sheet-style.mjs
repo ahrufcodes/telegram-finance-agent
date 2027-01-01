@@ -2,6 +2,7 @@ import { createSign } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
+import { summaryRowCount, summaryValues } from "../src/summary-grid.mjs";
 
 const loadDotEnv = () => {
   const path = resolve(process.cwd(), ".env");
@@ -262,6 +263,9 @@ try {
 const book = await api(token, "?fields=sheets.properties", "GET");
 let summary = book.sheets.find((item) => item.properties?.title === "Summary");
 let summaryId = summary?.properties?.sheetId;
+const rowCount = summaryRowCount(
+  sheet.properties.gridProperties?.rowCount, summary?.properties?.gridProperties?.rowCount,
+);
 if (summaryId === undefined) {
   const created = await api(token, ":batchUpdate", "POST", {
     requests: [
@@ -271,7 +275,7 @@ if (summaryId === undefined) {
             title: "Summary",
             index: 0,
             tabColor: rgb("#B08900"),
-            gridProperties: { rowCount: 80, columnCount: 6 },
+            gridProperties: { rowCount, columnCount: 6 },
           },
         },
       },
@@ -410,42 +414,6 @@ const dataRange = (sid, r1, r2) => [
   }),
 ];
 
-const today = 'TEXT(TODAY(),"yyyy-mm-dd")';
-const monthStart = 'TEXT(DATE(YEAR(TODAY()),MONTH(TODAY()),1),"yyyy-mm-dd")';
-const monthEnd = 'TEXT(EOMONTH(TODAY(),0),"yyyy-mm-dd")';
-const grid = [
-  ["My expenses", "", "", "", ""],
-  ["Live totals — they update as you log.", "", "", "", ""],
-  ["", "", "", "", ""],
-  ["Totals", "Today", "This month", "All time", ""],
-  ["Spends", `=COUNTIFS(Expenses!B:B,${today})`, `=COUNTIFS(Expenses!B:B,">="&${monthStart},Expenses!B:B,"<="&${monthEnd})`, "=COUNTA(Expenses!C2:C)", ""],
-  ["RWF", `=SUMIFS(Expenses!G:G,Expenses!B:B,${today})`, `=SUMIFS(Expenses!G:G,Expenses!B:B,">="&${monthStart},Expenses!B:B,"<="&${monthEnd})`, "=SUM(Expenses!G2:G)", ""],
-  ["NGN", `=SUMIFS(Expenses!H:H,Expenses!B:B,${today})`, `=SUMIFS(Expenses!H:H,Expenses!B:B,">="&${monthStart},Expenses!B:B,"<="&${monthEnd})`, "=SUM(Expenses!H2:H)", ""],
-  ["USD", `=SUMIFS(Expenses!I:I,Expenses!B:B,${today})`, `=SUMIFS(Expenses!I:I,Expenses!B:B,">="&${monthStart},Expenses!B:B,"<="&${monthEnd})`, "=SUM(Expenses!I2:I)", ""],
-  ["", "", "", "", ""],
-  ["Most-used payment currencies (top 5)", "", "", "", ""],
-  ["Paid in", "Spends", "RWF", "NGN", "USD"],
-  ['=IFERROR(QUERY(Expenses!E2:I,"select Col1, count(Col1), sum(Col3), sum(Col4), sum(Col5) where Col1 is not null group by Col1 order by count(Col1) desc limit 5 label count(Col1) \'\', sum(Col3) \'\', sum(Col4) \'\', sum(Col5) \'\' format Col3 \'#,##0\', Col4 \'#,##0.00\', Col5 \'#,##0.00\'",0),"")'],
-  ["", "", "", "", ""],
-  ["", "", "", "", ""],
-  ["", "", "", "", ""],
-  ["", "", "", "", ""],
-  ["Recent days", "", "", "", ""],
-  ["Date", "Spends", "RWF", "NGN", "USD"],
-  ['=IFERROR(QUERY(Expenses!B2:I,"select Col1, count(Col1), sum(Col6), sum(Col7), sum(Col8) where Col1 is not null group by Col1 order by Col1 desc limit 21 label count(Col1) \'\', sum(Col6) \'\', sum(Col7) \'\', sum(Col8) \'\' format Col1 \'yyyy-mm-dd\', Col6 \'#,##0\', Col7 \'#,##0.00\', Col8 \'#,##0.00\'",0),"")'],
-];
-for (let i = 0; i < 22; i += 1) grid.push(["", "", "", "", ""]);
-grid.push(
-  ["By tags", "", "", "", ""],
-  ["Tags", "Spends", "RWF", "NGN", "USD"],
-  ['=IFERROR(QUERY(Expenses!D2:I,"select Col1, count(Col1), sum(Col4), sum(Col5), sum(Col6) where Col1 is not null group by Col1 order by sum(Col4) desc label count(Col1) \'\', sum(Col4) \'\', sum(Col5) \'\', sum(Col6) \'\' format Col4 \'#,##0\', Col5 \'#,##0.00\', Col6 \'#,##0.00\'",0),"")'],
-);
-
-await api(token, `/values/${encodeURIComponent("Summary!A1:F80")}:clear`, "POST", {});
-await api(token, `/values/${encodeURIComponent("Summary!A1:E80")}?valueInputOption=USER_ENTERED`, "PUT", {
-  values: grid,
-});
-
 const sid = summaryId;
 try {
   await api(token, ":batchUpdate", "POST", {
@@ -470,12 +438,15 @@ await api(token, ":batchUpdate", "POST", {
           title: "Summary",
           index: 0,
           tabColor: pal.sage,
-          gridProperties: { hideGridlines: true, rowCount: 80, columnCount: 6 },
+          gridProperties: {
+            hideGridlines: true, rowCount,
+            columnCount: Math.max(6, summary?.properties?.gridProperties?.columnCount ?? 6),
+          },
         },
         fields: "title,index,tabColor,gridProperties.hideGridlines,gridProperties.rowCount,gridProperties.columnCount",
       },
     },
-    fill(sid, 0, 80, 0, 6, {
+    fill(sid, 0, rowCount, 0, 6, {
       backgroundColor: pal.cream,
       textFormat: { fontFamily: FONT, fontSize: 11, foregroundColor: pal.ink },
       verticalAlignment: "MIDDLE",
@@ -552,7 +523,7 @@ await api(token, ":batchUpdate", "POST", {
         innerVertical: { style: "SOLID", width: 1, color: pal.line },
       },
     },
-    ...[180, 132, 140, 140, 140, 24].map((pixelSize, index) => colW(sid, index, index + 1, pixelSize)),
+    ...[350, 132, 140, 140, 140, 24].map((pixelSize, index) => colW(sid, index, index + 1, pixelSize)),
     ...section(sid, 9),
     ...tableHead(sid, 10),
     ...dataRange(sid, 11, 16),
@@ -568,8 +539,19 @@ await api(token, ":batchUpdate", "POST", {
     }),
     ...section(sid, 41),
     ...tableHead(sid, 42),
-    ...dataRange(sid, 43, 80),
+    ...dataRange(sid, 43, rowCount),
+    {
+      repeatCell: {
+        range: { sheetId: sid, startRowIndex: 43, endRowIndex: rowCount, startColumnIndex: 0, endColumnIndex: 1 },
+        cell: { userEnteredFormat: { wrapStrategy: "WRAP" } },
+        fields: "userEnteredFormat.wrapStrategy",
+      },
+    },
   ],
+});
+
+await api(token, `/values/${encodeURIComponent("Summary!A1:E44")}?valueInputOption=USER_ENTERED`, "PUT", {
+  values: summaryValues(),
 });
 
 console.log("styled");

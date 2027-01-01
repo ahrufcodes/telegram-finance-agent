@@ -1,3 +1,4 @@
+import { summaryRowCount, summaryValues } from "./summary-grid.mjs";
 import { entrySnapshot } from "./receipt-matches";
 import { loadPeopleMap } from "./people";
 import { getSheetsAccessToken } from "./google-auth";
@@ -12,7 +13,7 @@ import type { ConvertedRow, Currency } from "./types";
 type Spreadsheet = {
   spreadsheetId?: string;
   sheets?: Array<{
-    properties?: { sheetId?: number; title?: string; index?: number; gridProperties?: { columnCount?: number } };
+    properties?: { sheetId?: number; title?: string; index?: number; gridProperties?: { columnCount?: number; rowCount?: number } };
     bandedRanges?: Array<{ bandedRangeId?: number }>;
     basicFilter?: object;
   }>;
@@ -20,14 +21,25 @@ type Spreadsheet = {
 
 type ValueRange = {
   values?: unknown[][];
-  updatedRange?: string;
+};
+
+type AppendResult = {
+  updatedSpreadsheet?: { sheets?: Array<{
+    properties?: { sheetId?: number };
+    data?: Array<{
+      startColumn?: number;
+      startRow?: number;
+      rowData?: Array<{ values?: Array<{ userEnteredValue?: { stringValue?: string } }> }>;
+    }>;
+  }> };
 };
 
 type BatchUpdateResponse = {
   replies?: Array<{ addSheet?: { properties?: { sheetId?: number } } }>;
 };
 
-const LAYOUT_KEY = "sheet:layout:v12";
+const PREVIOUS_LAYOUT_KEY = "sheet:layout:v12";
+const LAYOUT_KEY = PREVIOUS_LAYOUT_KEY + ":summary-v2";
 const COLS = HEADERS.length;
 const FONT = "Roboto";
 
@@ -81,7 +93,11 @@ export const ensureSheetLayout = async (env: Env): Promise<void> => {
 
   try {
     const token = await getSheetsAccessToken(env.KV, env.GOOGLE_SERVICE_ACCOUNT_JSON);
-    await applySheetStyle(token, env.GOOGLE_SHEET_ID);
+    if (await env.KV.get(PREVIOUS_LAYOUT_KEY) === "ok") {
+      await upsertSummarySheet(token, env.GOOGLE_SHEET_ID, true);
+    } else {
+      await applySheetStyle(token, env.GOOGLE_SHEET_ID);
+    }
     await env.KV.put(LAYOUT_KEY, "ok");
   } catch (error) {
     // Styling must never block logging an expense.
@@ -258,31 +274,84 @@ const filterRequest = (sheetId: number) => ({
   },
 });
 
-const todayIso = 'TEXT(TODAY(),"yyyy-mm-dd")';
-const monthStart = 'TEXT(DATE(YEAR(TODAY()),MONTH(TODAY()),1),"yyyy-mm-dd")';
-const monthEnd = 'TEXT(EOMONTH(TODAY(),0),"yyyy-mm-dd")';
+// Match only formulas emitted by previous releases. A user's own formulas,
+// labels, totals and charts must survive a Worker update.
+function legacyQuery(range: string, first: number, order: string) {
+  const sums = [first, first + 1, first + 2].map(i => `sum(Col${i})`);
+  const selected = ["count(Col1)", ...sums];
+  const labels = selected.map(s => s + " ''");
+  const formats = [`Col${first} '#,##0'`, `Col${first + 1} '#,##0.00'`, `Col${first + 2} '#,##0.00'`];
+  if (range === "Expenses!B2:I") formats.unshift("Col1 'yyyy-mm-dd'");
+  return `=IFERROR(QUERY(${range},"select Col1, ${selected.join(", ")} where Col1 is not null group by Col1${order} label ${labels.join(", ")} format ${formats.join(", ")}",0),"")`;
+}
 
-const upsertSummarySheet = async (token: string, spreadsheetId: string): Promise<void> => {
+function summaryRepairs(sheetId: number, values: unknown[][], currentRows: number, rowCount: number) {
+  const grid = summaryValues();
+  const requests: object[] = [];
+  const replace = (rowIndex: number) => {
+    const value = grid[rowIndex]![0]!;
+    const userEnteredValue = value.startsWith("=") ? { formulaValue: value } : { stringValue: value };
+    requests.push({ updateCells: {
+      start: { sheetId, rowIndex, columnIndex: 0 },
+      rows: [{ values: [{ userEnteredValue }] }], fields: "userEnteredValue",
+    } });
+  };
+  const a = (row: number) => values[row - 1]?.[0];
+  if (a(10) === "By currency you paid in" && a(12) === legacyQuery("Expenses!E2:I", 3, "")) {
+    replace(9);
+    replace(11);
+  } else if (a(10) === grid[9]![0] && a(12) === legacyQuery("Expenses!E2:I", 3, " order by count(Col1) desc limit 5")) {
+    replace(11);
+  }
+  const mixedDates = '{ARRAYFORMULA(IF(ISNUMBER(Expenses!B2:B),TEXT(Expenses!B2:B,"yyyy-mm-dd"),Expenses!B2:B)),Expenses!C2:I}';
+  if (a(17) === "Recent days" && [mixedDates, "Expenses!B2:I"].some(range =>
+    a(19) === legacyQuery(range, 6, " order by Col1 desc limit 21"))) replace(18);
+
+  if (a(42) === "By tags" && a(44) === legacyQuery("Expenses!D2:I", 4, " order by sum(Col4) desc")) {
+    if (currentRows < rowCount) {
+      requests.push({ appendDimension: { sheetId, dimension: "ROWS", length: rowCount - currentRows } });
+      requests.push(...summaryDataRange(sheetId, currentRows, rowCount));
+    }
+    requests.push(wrapSummaryTags(sheetId, rowCount));
+    replace(41);
+    replace(43);
+  }
+  return requests;
+}
+
+const wrapSummaryTags = (sheetId: number, endRowIndex: number) => ({
+  repeatCell: {
+    range: { sheetId, startRowIndex: 43, endRowIndex, startColumnIndex: 0, endColumnIndex: 1 },
+    cell: { userEnteredFormat: { wrapStrategy: "WRAP" } },
+    fields: "userEnteredFormat.wrapStrategy",
+  },
+});
+
+const upsertSummarySheet = async (token: string, spreadsheetId: string, upgradeOnly = false): Promise<void> => {
   const spreadsheet = await sheetsGet<Spreadsheet>(
     token,
     spreadsheetId,
     `?fields=sheets.properties`,
   );
   const summary = spreadsheet.sheets?.find((item) => item.properties?.title === SUMMARY_TAB);
+  const expenses = spreadsheet.sheets?.find(item => item.properties?.title === SHEET_TAB);
+  const rowCount = summaryRowCount(
+    expenses?.properties?.gridProperties?.rowCount, summary?.properties?.gridProperties?.rowCount,
+  );
   let sheetId = summary?.properties?.sheetId;
 
   if (sheetId !== undefined) {
-    // Existing dashboards may have manual customizations. Only upgrade the bot's
-    // original currency grouping, which spills into Recent days at six currencies.
+    const size = summary?.properties?.gridProperties;
+    if ((size?.rowCount ?? 80) < 44 || (size?.columnCount ?? 6) < 5) return;
     const existing = await sheetsGet<ValueRange>(token, spreadsheetId,
-      `/values/${encodeURIComponent(`${SUMMARY_TAB}!A10:A12`)}?valueRenderOption=FORMULA`);
-    const oldFormula = String(existing.values?.[2]?.[0] ?? "");
-    if (existing.values?.[0]?.[0] === "By currency you paid in" && oldFormula.startsWith("=IFERROR(QUERY(Expenses!E2:I,")) {
-      const values = summaryValues();
-      await sheetsPut(token, spreadsheetId, `${SUMMARY_TAB}!A10:A12`, values.slice(9, 12).map(row => [row[0]]));
+      `/values/${encodeURIComponent(`${SUMMARY_TAB}!A1:E44`)}?valueRenderOption=FORMULA`);
+    if (existing.values?.length || upgradeOnly) {
+      const requests = summaryRepairs(sheetId, existing.values ?? [], size?.rowCount ?? 80, rowCount);
+      if (requests.length) await sheetsPost(token, spreadsheetId, ":batchUpdate", { requests });
+      return;
     }
-    if (existing.values?.length) return;
   } else {
+    if (upgradeOnly) return;
     const created = await sheetsPost<BatchUpdateResponse>(token, spreadsheetId, ":batchUpdate", {
       requests: [
         {
@@ -291,7 +360,7 @@ const upsertSummarySheet = async (token: string, spreadsheetId: string): Promise
               title: SUMMARY_TAB,
               index: 0,
               tabColor: rgb("B08900"),
-              gridProperties: { rowCount: 80, columnCount: 6 },
+              gridProperties: { rowCount, columnCount: 6 },
             },
           },
         },
@@ -303,7 +372,6 @@ const upsertSummarySheet = async (token: string, spreadsheetId: string): Promise
     }
   }
 
-  await sheetsPut(token, spreadsheetId, `${SUMMARY_TAB}!A1:E80`, summaryValues());
   try {
     await sheetsPost(token, spreadsheetId, ":batchUpdate", {
       requests: [
@@ -317,55 +385,9 @@ const upsertSummarySheet = async (token: string, spreadsheetId: string): Promise
   } catch {
     // already unmerged
   }
-  await sheetsPost(token, spreadsheetId, ":batchUpdate", { requests: summaryStyleRequests(sheetId) });
-};
-
-const summaryValues = (): unknown[][] => {
-  // Older USER_ENTERED rows can contain numeric date serials; RAW writes contain
-  // ISO strings. Normalize both before grouping or comparing calendar dates.
-  const dates = 'ARRAYFORMULA(IF(ISNUMBER(Expenses!B2:B),TEXT(Expenses!B2:B,"yyyy-mm-dd"),Expenses!B2:B))';
-  const todayMatch = `(${dates}=${todayIso})*1`;
-  const monthMatch = `(${dates}>=${monthStart})*(${dates}<=${monthEnd})`;
-  const todayCount = `=SUMPRODUCT(${todayMatch})`;
-  const todayRwf = `=SUMPRODUCT(${todayMatch},Expenses!G2:G)`;
-  const todayNgn = `=SUMPRODUCT(${todayMatch},Expenses!H2:H)`;
-  const todayUsd = `=SUMPRODUCT(${todayMatch},Expenses!I2:I)`;
-  const monthCount = `=SUMPRODUCT(${monthMatch})`;
-  const monthRwf = `=SUMPRODUCT(${monthMatch},Expenses!G2:G)`;
-  const monthNgn = `=SUMPRODUCT(${monthMatch},Expenses!H2:H)`;
-  const monthUsd = `=SUMPRODUCT(${monthMatch},Expenses!I2:I)`;
-
-  return [
-    ["My expenses", "", "", "", ""],
-    ["Live totals — they update as you log.", "", "", "", ""],
-    ["", "", "", "", ""],
-    ["Totals", "Today", "This month", "All time", ""],
-    ["Spends", todayCount, monthCount, "=COUNTA(Expenses!C2:C)", ""],
-    ["RWF", todayRwf, monthRwf, "=SUM(Expenses!G2:G)", ""],
-    ["NGN", todayNgn, monthNgn, "=SUM(Expenses!H2:H)", ""],
-    ["USD", todayUsd, monthUsd, "=SUM(Expenses!I2:I)", ""],
-    ["", "", "", "", ""],
-    ["Most-used payment currencies (top 5)", "", "", "", ""],
-    ["Paid in", "Spends", "RWF", "NGN", "USD"],
-    [
-      '=IFERROR(QUERY(Expenses!E2:I,"select Col1, count(Col1), sum(Col3), sum(Col4), sum(Col5) where Col1 is not null group by Col1 order by count(Col1) desc limit 5 label count(Col1) \'\', sum(Col3) \'\', sum(Col4) \'\', sum(Col5) \'\' format Col3 \'#,##0\', Col4 \'#,##0.00\', Col5 \'#,##0.00\'",0),"")',
-    ],
-    ["", "", "", "", ""],
-    ["", "", "", "", ""],
-    ["", "", "", "", ""],
-    ["", "", "", "", ""],
-    ["Recent days", "", "", "", ""],
-    ["Date", "Spends", "RWF", "NGN", "USD"],
-    [
-      `=IFERROR(QUERY({${dates},Expenses!C2:I},"select Col1, count(Col1), sum(Col6), sum(Col7), sum(Col8) where Col1 is not null group by Col1 order by Col1 desc limit 21 label count(Col1) '', sum(Col6) '', sum(Col7) '', sum(Col8) '' format Col6 '#,##0', Col7 '#,##0.00', Col8 '#,##0.00'",0),"")`,
-    ],
-    ...Array.from({ length: 22 }, () => ["", "", "", "", ""]),
-    ["By tags", "", "", "", ""],
-    ["Tags", "Spends", "RWF", "NGN", "USD"],
-    [
-      '=IFERROR(QUERY(Expenses!D2:I,"select Col1, count(Col1), sum(Col4), sum(Col5), sum(Col6) where Col1 is not null group by Col1 order by sum(Col4) desc label count(Col1) \'\', sum(Col4) \'\', sum(Col5) \'\', sum(Col6) \'\' format Col4 \'#,##0\', Col5 \'#,##0.00\', Col6 \'#,##0.00\'",0),"")',
-    ],
-  ];
+  const columnCount = Math.max(6, summary?.properties?.gridProperties?.columnCount ?? 6);
+  await sheetsPost(token, spreadsheetId, ":batchUpdate", { requests: summaryStyleRequests(sheetId, rowCount, columnCount) });
+  await sheetsPut(token, spreadsheetId, `${SUMMARY_TAB}!A1:E44`, summaryValues());
 };
 
 const summaryPalette = {
@@ -383,7 +405,7 @@ const summaryPalette = {
   headerText: rgb("FAF7F2"),
 };
 
-const summaryStyleRequests = (sheetId: number): object[] => {
+const summaryStyleRequests = (sheetId: number, rowCount: number, columnCount: number): object[] => {
   const c = summaryPalette;
   return [
     updateSheetProps(
@@ -392,11 +414,11 @@ const summaryStyleRequests = (sheetId: number): object[] => {
         title: SUMMARY_TAB,
         index: 0,
         tabColor: c.sage,
-        gridProperties: { hideGridlines: true, rowCount: 80, columnCount: 6 },
+        gridProperties: { hideGridlines: true, rowCount, columnCount },
       },
       "title,index,tabColor,gridProperties.hideGridlines,gridProperties.rowCount,gridProperties.columnCount",
     ),
-    fillCells(sheetId, 0, 80, 0, 6, {
+    fillCells(sheetId, 0, rowCount, 0, 6, {
       backgroundColor: c.cream,
       textFormat: { fontFamily: FONT, fontSize: 11, foregroundColor: c.ink },
       verticalAlignment: "MIDDLE",
@@ -475,7 +497,7 @@ const summaryStyleRequests = (sheetId: number): object[] => {
         innerVertical: { style: "SOLID", width: 1, color: rgb("E8E2D8") },
       },
     },
-    ...[180, 132, 140, 140, 140, 24].map((pixelSize, index) =>
+    ...[350, 132, 140, 140, 140, 24].map((pixelSize, index) =>
       colSize(sheetId, index, index + 1, pixelSize),
     ),
     ...summarySection(sheetId, 9),
@@ -493,7 +515,8 @@ const summaryStyleRequests = (sheetId: number): object[] => {
     }),
     ...summarySection(sheetId, 41),
     ...summaryTableHeader(sheetId, 42),
-    ...summaryDataRange(sheetId, 43, 80),
+    ...summaryDataRange(sheetId, 43, rowCount),
+    wrapSummaryTags(sheetId, rowCount),
   ];
 };
 
@@ -780,40 +803,6 @@ const paintTagsColumnSafe = async (
   }
 };
 
-/** Clear filters before writes — append with an active filter often hides or misplaces new rows. */
-const clearExpensesFilter = async (token: string, spreadsheetId: string): Promise<void> => {
-  const spreadsheet = await sheetsGet<Spreadsheet>(
-    token,
-    spreadsheetId,
-    `?fields=sheets.properties,sheets.basicFilter`,
-  );
-  const sheet = spreadsheet.sheets?.find((item) => item.properties?.title === SHEET_TAB);
-  const sheetId = sheet?.properties?.sheetId;
-  if (sheetId === undefined || !sheet?.basicFilter) {
-    return;
-  }
-  await sheetsPost(token, spreadsheetId, ":batchUpdate", {
-    requests: [{ clearBasicFilter: { sheetId } }],
-  });
-};
-
-const lastFilledExpenseRow = async (token: string, spreadsheetId: string): Promise<number> => {
-  const data = await sheetsGet<ValueRange>(
-    token,
-    spreadsheetId,
-    `/values/${encodeURIComponent(`${SHEET_TAB}!A:A`)}?valueRenderOption=UNFORMATTED_VALUE`,
-  );
-  const values = data.values ?? [];
-  // Row 1 is headers; find last non-empty Logged cell.
-  for (let i = values.length - 1; i >= 1; i -= 1) {
-    const cell = values[i]?.[0];
-    if (cell !== undefined && cell !== null && String(cell).trim() !== "") {
-      return i + 1; // 1-based sheet row
-    }
-  }
-  return 1;
-};
-
 function expenseCells(row: ConvertedRow, rawText: string) {
   return [
     row.expenseDate, row.description, row.tags.join(TAG_SEPARATOR),
@@ -855,51 +844,73 @@ export async function attachToManualEntry(env: Env, expected: SheetExpenseRow, r
   return true;
 }
 
+// AppendCells writes a whole row from column A, including when the last
+// populated cell belongs to a sparse optional column or there are gaps.
+// Keep user-provided strings literal, including text beginning with "=".
+function expenseRowData(row: ConvertedRow) {
+  const cells = [nowInKigaliFriendly(), ...expenseCells(row, row.rawText)];
+  return { values: cells.map((value, column) => {
+    const userEnteredValue = typeof value === "number" ? { numberValue: value } : { stringValue: value };
+    if (column === 3) {
+      const { text, runs } = buildTagsRichText(row.tags, FONT);
+      return { userEnteredValue: { stringValue: text }, textFormatRuns: runs };
+    }
+    return { userEnteredValue };
+  }) };
+}
+
+// AppendCells does not return row numbers. Request just the ID column in the
+// same response, so concurrent saves never have to guess the next free row.
+function appendedPositions(result: AppendResult, sheetId: number, ids: string[]): number[] | undefined {
+  const sheet = result.updatedSpreadsheet?.sheets?.find(tab => tab.properties?.sheetId === sheetId);
+  const grid = sheet?.data?.[0];
+  if (grid?.startColumn !== 18 || (grid.startRow ?? 0) !== 0 || !Array.isArray(grid.rowData)) return;
+  const wanted = new Set(ids);
+  const positions = new Map<string, number>();
+  for (const [i, row] of grid.rowData.entries()) {
+    const id = row?.values?.[0]?.userEnteredValue?.stringValue;
+    if (!id || !wanted.has(id)) continue;
+    if (i === 0 || positions.has(id)) return;
+    positions.set(id, i + 1);
+  }
+  if (positions.size !== ids.length) return;
+  return ids.map(id => positions.get(id)!);
+}
+
 export const appendExpenseRows = async (
   env: Env,
   rows: ConvertedRow[],
 ): Promise<number[]> => {
-  if (rows.length === 0) {
-    return [];
-  }
+  if (rows.length === 0) return [];
+  const entries = rows.map(row => ({ ...row, entryId: row.entryId || crypto.randomUUID() }));
+  const ids = entries.map(row => row.entryId);
+  if (new Set(ids).size !== ids.length) throw new Error("Duplicate entry IDs in expense batch");
 
   await ensureSheetLayout(env);
   const token = await getSheetsAccessToken(env.KV, env.GOOGLE_SERVICE_ACCOUNT_JSON);
-  await clearExpensesFilter(token, env.GOOGLE_SHEET_ID);
-
-  const values = rows.map(row => [nowInKigaliFriendly(), ...expenseCells(row, row.rawText)]);
-
-  // Let Sheets allocate rows atomically. Append/delete requests are never retried
-  // automatically: a failed HTTP response can follow a successful mutation.
-  let rowNumbers: number[];
+  const sheetId = await getTabSheetId(token, env.GOOGLE_SHEET_ID, SHEET_TAB);
+  const body = {
+    requests: [{ appendCells: {
+      sheetId, rows: entries.map(expenseRowData), fields: "userEnteredValue,textFormatRuns",
+    } }],
+    includeSpreadsheetInResponse: true,
+    responseRanges: [`${SHEET_TAB}!S:S`],
+    responseIncludeGridData: true,
+  };
   try {
-    const appended = await sheetsPost<{ updates?: { updatedRange?: string } }>(
-      token, env.GOOGLE_SHEET_ID,
-      '/values/' + encodeURIComponent(SHEET_TAB + '!A:V') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
-      { values },
-    );
-    const range = appended.updates?.updatedRange?.match(/!A(\d+):[A-Z]+(\d+)$/);
-    const start = Number(range?.[1]);
-    if (!range || start < 2 || Number(range[2]) !== start + rows.length - 1) {
-      throw new SheetsError("POST", "invalid");
-    }
-    rowNumbers = rows.map((_, i) => start + i);
+    const result = await sheetsPost<AppendResult>(token, env.GOOGLE_SHEET_ID,
+      ":batchUpdate?fields=updatedSpreadsheet(sheets(properties(sheetId),data(startRow,startColumn,rowData(values(userEnteredValue)))))",
+      body);
+    const positions = appendedPositions(result, sheetId, ids);
+    if (!positions) throw new SheetsError("POST", "invalid");
+    return positions;
   } catch (error) {
-    // A timeout or 5xx can follow a successful append. Confirm every generated
-    // entry ID and its financial data, without ever issuing another append.
-    const confirmed = await confirmAppend(env, rows).catch(() => undefined);
+    // An interrupted or incomplete response can follow a successful write.
+    // Verify the stored rows without ever replaying a financial mutation.
+    const confirmed = await confirmAppend(env, entries).catch(() => undefined);
     if (!confirmed) throw error;
-    rowNumbers = confirmed;
+    return confirmed;
   }
-  await paintTagsColumnSafe(
-    token,
-    env.GOOGLE_SHEET_ID,
-    rowNumbers.map((rowNumber, index) => ({
-      rowNumber,
-      tags: rows[index]?.tags ?? [],
-    })),
-  );
-  return rowNumbers;
 };
 
 async function confirmAppend(env: Env, submitted: ConvertedRow[]): Promise<number[] | undefined> {

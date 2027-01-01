@@ -89,7 +89,9 @@ Use a fresh bot and send only setup messages until you finish. Telegram may deli
 4. Create a [blank spreadsheet](https://sheets.new). Rename the first tab `Expenses`. Share the spreadsheet with the service account’s `client_email` as an **Editor**. Keep general access restricted.
 5. Copy the [spreadsheet ID](https://developers.google.com/workspace/sheets/api/guides/concepts) into `GOOGLE_SHEET_ID=`. In `https://docs.google.com/spreadsheets/d/ABC123/edit#gid=0`, the ID is `ABC123`.
 
-Use a dedicated sheet. The first save sets up headers and formatting. It may rename the first tab or replace an existing `Summary` layout.
+Use a dedicated sheet. The first save sets up headers and formatting. It may rename the first tab and creates a `Summary` tab if one is missing.
+
+New expenses start in column A even when the preceding row has gaps. The bot checks the saved entry IDs in column S before confirming a save. If the response is incomplete, it reads the ledger to verify the purchase without sending it twice.
 
 ### 4. Add OpenAI and Cloudflare
 
@@ -337,6 +339,8 @@ Set `vars.DISPLAY_NAME` for the evening greeting and `vars.KNOWN_PEOPLE_JSON` fo
 </details>
 
 ### Updating a running bot
+
+On the first write after an upgrade, the bot checks the `Summary` tab for earlier versions of its currency, recent days and tag formulas. It replaces only recognized defaults and leaves custom formulas alone. The tag table groups each combination once so an expense with several tags counts once.
 
 **Upgrading from the previous provider?** This version requires a dedicated `OPENAI_API_KEY` for all model calls. Review [where your data goes](#where-your-data-goes) first. The bot does not reuse the old receipt-only secret.
 
